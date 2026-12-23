@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { IS_PLATFORM } from '../../../constants/config';
-import { api } from '../../../utils/api';
+import { AUTH_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, api } from '../../../utils/api';
 import { AUTH_ERROR_MESSAGES, AUTH_TOKEN_STORAGE_KEY } from '../constants';
 import type {
   AuthContextValue,
@@ -43,9 +43,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [error, setError] = useState<string | null>(null);
 
   const setSession = useCallback((nextUser: AuthUser, nextToken: string) => {
+    // Persist to localStorage before updating React state so effects triggered
+    // by the new token (e.g. WebSocket reconnect, API fetches) read it immediately.
+    persistToken(nextToken);
     setUser(nextUser);
     setToken(nextToken);
-    persistToken(nextToken);
   }, []);
 
   const clearSession = useCallback(() => {
@@ -89,7 +91,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       setNeedsSetup(false);
 
-      if (!token) {
+      if (!readStoredToken()) {
         return;
       }
 
@@ -113,7 +115,31 @@ export function AuthProvider({ children }: AuthProviderProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [checkOnboardingStatus, clearSession, token]);
+  }, [checkOnboardingStatus, clearSession]);
+
+  useEffect(() => {
+    if (IS_PLATFORM) {
+      return;
+    }
+
+    const handleAuthExpired = () => {
+      clearSession();
+    };
+
+    const handleTokenRefreshed = (event: Event) => {
+      const nextToken = (event as CustomEvent<{ token?: string }>).detail?.token;
+      if (nextToken) {
+        setToken(nextToken);
+      }
+    };
+
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    window.addEventListener(AUTH_TOKEN_REFRESHED_EVENT, handleTokenRefreshed);
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+      window.removeEventListener(AUTH_TOKEN_REFRESHED_EVENT, handleTokenRefreshed);
+    };
+  }, [clearSession]);
 
   useEffect(() => {
     if (IS_PLATFORM) {
