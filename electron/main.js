@@ -188,11 +188,24 @@ function stopBackend() {
   });
 }
 
+/** 默认尝试绑定的桌面端回环端口：固定端口保证每次重启的 origin (http://127.0.0.1:<port>) 一致，
+ * 从而保留 localStorage 中的语言、主题、编辑器与输入设置；若端口被占用则回落到内核随机分配 (0) 并持久化新端口。 */
+const DEFAULT_DESKTOP_PORT = 41357;
+
+function preferredPort() {
+  const saved = windowState.backendPort;
+  if (Number.isInteger(saved) && saved >= 1024 && saved <= 65535) {
+    return saved;
+  }
+  return DEFAULT_DESKTOP_PORT;
+}
+
 /**
  * 拉起后端子进程并等待它回报端口。
+ * @param {number} requestedPort 传 0 表示由内核分配随机端口
  * @returns {Promise<number>} 实际监听端口
  */
-async function startBackend() {
+async function spawnBackendOnPort(requestedPort) {
   const entry = resolveBackendEntry();
   if (!fs.existsSync(entry)) {
     throw new Error(`后端入口不存在：${entry}\n请先执行 npm run build。`);
@@ -209,7 +222,7 @@ async function startBackend() {
   Object.assign(env, {
     ELECTRON_RUN_AS_NODE: '1',
     HOST: '127.0.0.1',
-    SERVER_PORT: '0',
+    SERVER_PORT: String(requestedPort),
     NODE_ENV: app.isPackaged ? 'production' : env.NODE_ENV ?? 'development',
   });
 
@@ -267,6 +280,31 @@ async function startBackend() {
       }
     });
   });
+}
+
+/**
+ * 优先绑定持久化端口以保持 localStorage origin 稳定；若端口被占用 (EADDRINUSE) 则回落到随机端口并记住新端口。
+ * @returns {Promise<number>} 实际监听端口
+ */
+async function startBackend() {
+  const targetPort = preferredPort();
+  let actualPort;
+  try {
+    actualPort = await spawnBackendOnPort(targetPort);
+  } catch (err) {
+    if (targetPort !== 0 && /EADDRINUSE/.test(String(err?.message ?? ''))) {
+      console.warn(`[desktop] 端口 ${targetPort} 已被占用，回落到随机端口`);
+      actualPort = await spawnBackendOnPort(0);
+    } else {
+      throw err;
+    }
+  }
+
+  if (windowState.backendPort !== actualPort) {
+    windowState.backendPort = actualPort;
+    saveWindowState();
+  }
+  return actualPort;
 }
 
 async function handleBackendCrash(reason) {
@@ -358,7 +396,7 @@ function isAllowedNavigation(targetUrl) {
 
 // ---------------------------------------------------------------- 窗口状态（D7）
 
-/** { x, y, width, height, isMaximized, theme }；文件不存在或损坏时走默认值 */
+/** { x, y, width, height, isMaximized, theme, backendPort }；文件不存在或损坏时走默认值 */
 let windowState = {};
 
 function windowStateFile() {
@@ -565,9 +603,11 @@ async function bootBackendAndNavigate() {
 
 ipcMain.handle('cloudcli:get-startup-state', () => startupState);
 
-// 同步 handler：preload 必须在页面脚本前拿到 token，不能 await
+// 同步 handler：preload 必须在页面脚本前拿到 token，不能 await。
+// 取走即清空：只在首次进入应用时注入一次，避免后续手动刷新页面时把启动时拿到的旧 token 覆盖回 localStorage。
 ipcMain.on('cloudcli:take-token', (event) => {
   event.returnValue = desktopToken;
+  desktopToken = null;
 });
 
 ipcMain.handle('cloudcli:retry', async () => {

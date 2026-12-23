@@ -127,6 +127,13 @@ app.get('/health', (req, res) => {
     });
 });
 
+// Disable HTTP caching for API responses so browsers/Electron never serve
+// stale 304/cached responses (which would also replay stale X-Refreshed-Token headers).
+app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+});
+
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);
 
