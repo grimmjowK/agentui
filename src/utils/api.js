@@ -1,5 +1,7 @@
 import { IS_PLATFORM } from "../constants/config";
 
+const AUTH_TOKEN_STORAGE_KEY = 'auth-token';
+
 export const AUTH_EXPIRED_EVENT = 'cloudcli:auth-expired';
 export const AUTH_TOKEN_REFRESHED_EVENT = 'cloudcli:auth-token-refreshed';
 
@@ -17,21 +19,25 @@ function parseJwtExp(token) {
   }
 }
 
-export function applyRefreshedToken(refreshedToken) {
+export function applyRefreshedToken(refreshedToken, expectedToken) {
   if (!refreshedToken) return false;
   const newExp = parseJwtExp(refreshedToken);
   const nowSec = Math.floor(Date.now() / 1000);
-  // Reject already-expired tokens (e.g. from a stale cached response)
-  if (newExp !== null && newExp <= nowSec) {
+  // Reject malformed, exp-less, or already-expired tokens (e.g. from a stale cached response)
+  if (newExp === null || newExp <= nowSec) {
     return false;
   }
-  const currentToken = localStorage.getItem('auth-token');
+  const currentToken = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  // Do not resurrect a logged-out session or overwrite a newer login from an older in-flight request
+  if (!currentToken || (expectedToken !== undefined && currentToken !== expectedToken)) {
+    return false;
+  }
   const currentExp = parseJwtExp(currentToken);
   // Never downgrade to an older or same-expiry token
-  if (currentExp !== null && newExp !== null && newExp <= currentExp) {
+  if (currentExp !== null && newExp <= currentExp) {
     return false;
   }
-  localStorage.setItem('auth-token', refreshedToken);
+  localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, refreshedToken);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(AUTH_TOKEN_REFRESHED_EVENT, { detail: { token: refreshedToken } }));
   }
@@ -40,7 +46,7 @@ export function applyRefreshedToken(refreshedToken) {
 
 // Utility function for authenticated API calls
 export const authenticatedFetch = (url, options = {}) => {
-  const token = localStorage.getItem('auth-token');
+  const token = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
 
   const defaultHeaders = {};
 
@@ -62,15 +68,15 @@ export const authenticatedFetch = (url, options = {}) => {
     },
   }).then((response) => {
     const refreshedToken = response.headers.get('X-Refreshed-Token');
-    if (refreshedToken) {
-      applyRefreshedToken(refreshedToken);
+    if (refreshedToken && token) {
+      applyRefreshedToken(refreshedToken, token);
     }
 
     // If the server rejects our token with 401, notify AuthContext immediately
     // so the UI transitions to the login screen instead of silently failing.
     // Guard against stale in-flight requests from before a fresh login by
     // checking that localStorage still holds the same token we sent.
-    if (!IS_PLATFORM && response.status === 401 && token && localStorage.getItem('auth-token') === token) {
+    if (!IS_PLATFORM && response.status === 401 && token && localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) === token) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
       }

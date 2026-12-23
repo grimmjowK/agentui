@@ -144,4 +144,37 @@ describe('api token refresh and auth expiry handling', () => {
     assert.equal(dispatchedEvents.length, 0);
     assert.equal(storage.get('auth-token'), fresh);
   });
+
+  it('rejects malformed or exp-less refreshed tokens', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const current = makeJwt({ userId: 1, iat: now, exp: now + 7 * 86400 });
+    const withoutExp = makeJwt({ userId: 1, iat: now });
+    storage.set('auth-token', current);
+
+    assert.equal(applyRefreshedToken('not-a-jwt'), false);
+    assert.equal(applyRefreshedToken(withoutExp), false);
+    assert.equal(storage.get('auth-token'), current);
+    assert.equal(dispatchedEvents.length, 0);
+  });
+
+  it('does not resurrect a logged-out session when an in-flight request returns X-Refreshed-Token', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const oldToken = makeJwt({ userId: 1, iat: now - 4 * 86400, exp: now + 3 * 86400 });
+    const refreshed = makeJwt({ userId: 1, iat: now, exp: now + 7 * 86400 });
+    storage.set('auth-token', oldToken);
+
+    globalThis.fetch = (async () => {
+      // Simulate user logging out while the request is in flight
+      storage.delete('auth-token');
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'X-Refreshed-Token': refreshed },
+      });
+    }) as typeof fetch;
+
+    await authenticatedFetch('/api/projects');
+
+    assert.equal(storage.get('auth-token'), undefined);
+    assert.equal(dispatchedEvents.length, 0);
+  });
 });

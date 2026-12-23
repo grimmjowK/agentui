@@ -245,6 +245,7 @@ async function spawnBackendOnPort(requestedPort) {
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let ready = false;
     const finish = (fn, arg) => {
       if (settled) return;
       settled = true;
@@ -263,7 +264,10 @@ async function spawnBackendOnPort(requestedPort) {
       if (!line.startsWith(PORT_ANNOUNCE_PREFIX)) return;
       try {
         const { port } = JSON.parse(line.slice(PORT_ANNOUNCE_PREFIX.length).trim());
-        if (typeof port === 'number') finish(resolve, port);
+        if (typeof port === 'number') {
+          ready = true;
+          finish(resolve, port);
+        }
       } catch (err) {
         console.warn('[desktop] 端口回报行解析失败:', line, err.message);
       }
@@ -275,7 +279,7 @@ async function spawnBackendOnPort(requestedPort) {
       const reason = `后端进程退出 (code=${code}, signal=${signal})`;
       finish(reject, new Error(`${reason}\n${backendStderrTail.join('')}`));
       // 已就绪之后的非预期退出：回启动页展示错误，而不是留着一个连不上后端的白页
-      if (settled && !backendStopping && !isQuitting) {
+      if (ready && !backendStopping && !isQuitting && backendProcess === child) {
         handleBackendCrash(reason);
       }
     });
