@@ -113,11 +113,13 @@ export default function PermissionRequestsBanner({
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 text-xs text-muted-foreground">
-                    {expired
-                      ? t('codex.approvals.expired', 'Expired')
-                      : t('codex.approvals.expires', { defaultValue: 'Expires at {{time}}', time: context?.expiresAt ? new Date(context.expiresAt).toLocaleTimeString() : '—' })}
-                  </div>
+                  {context?.expiresAt && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {expired
+                        ? t('codex.approvals.expired', 'Expired')
+                        : t('codex.approvals.expires', { defaultValue: 'Expires at {{time}}', time: new Date(context.expiresAt).toLocaleTimeString() })}
+                    </div>
+                  )}
                 </ConfirmationRequest>
               </ConfirmationTitle>
 

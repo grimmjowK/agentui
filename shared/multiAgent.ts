@@ -124,12 +124,12 @@ export const MEMBER_TIMEOUT_SEC_RANGE = [10, 86_400] as const;
 export const EVERYONE_NAME = '所有人';
 export const EVERYONE_ALIASES = ['所有人', 'all', 'everyone'];
 
-/** 成員預設允許直接執行工具，需要收緊時可於成員卡片手動調整 */
+/** 成員預設權限模式：未顯式設定時走 provider 預設審批模式，避免靜默提權；需要全自動執行時可於成員卡片手動切換為 bypassPermissions */
 export const MEMBER_DEFAULT_PERMISSION_MODE: Record<LLMProvider, PermissionMode> = {
-  claude: 'bypassPermissions',
-  cursor: 'bypassPermissions',
-  codex: 'bypassPermissions',
-  antigravity: 'bypassPermissions',
+  claude: 'default',
+  cursor: 'default',
+  codex: 'default',
+  antigravity: 'default',
 };
 
 export function defaultChatRules(memberCount: number): ChatRules {

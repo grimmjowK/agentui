@@ -198,6 +198,20 @@ export function handleChatConnection(
           }
           return;
         }
+        // 聊天室成員會話由 ChatroomDispatcher 管理上下文與游標，不允許從普通對話頁直接發送訊息
+        if (requestedSessionId) {
+          const maOwner = multiAgentsDb.getMultiAgentSessionOwner(requestedSessionId);
+          if (maOwner?.role === 'member') {
+            sendToClient(writer, createNormalizedMessage({
+              kind: 'task_notification',
+              provider: id,
+              sessionId: requestedSessionId,
+              status: 'warning',
+              summary: 'Chatroom member sessions are read-only here; send messages in the chatroom instead.',
+            }));
+            return;
+          }
+        }
         // 已完成／失敗的工作流節點會話：使用者在對話頁追問時，交由執行器續接並自動往後流轉下游（如確認節點）
         if (requestedSessionId) {
           const cwd = typeof data.options?.cwd === 'string' ? data.options.cwd : null;

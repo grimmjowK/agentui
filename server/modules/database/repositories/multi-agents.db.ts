@@ -251,13 +251,6 @@ export const multiAgentsDb = {
           .run(JSON.stringify(sessions), now(), id, threadId);
       }
       if (row) {
-        const nextIds = new Set(Object.values(sessions).map((s) => s?.sessionId).filter(Boolean));
-        const del = db.prepare("DELETE FROM multi_agent_sessions WHERE session_id = ? AND multi_agent_id = ? AND role = 'member'");
-        for (const old of Object.values(prevSessions)) {
-          if (old?.sessionId && !nextIds.has(old.sessionId)) {
-            del.run(old.sessionId, id);
-          }
-        }
         const ts = now();
         const ins = db.prepare(`INSERT OR REPLACE INTO multi_agent_sessions (session_id, multi_agent_id, user_id, role, created_at)
           VALUES (?, ?, ?, 'member', ?)`);
@@ -268,7 +261,16 @@ export const multiAgentsDb = {
     })();
   },
 
-  /** 原子更新單一成員 session（僅當該成員仍存在於目前定義時寫入） */
+  /** 成員剛取得 sessionId 時立即登記到 multi_agent_sessions，避免串流期間洩漏至主側邊欄或缺少存取隔離 */
+  registerMemberSession(multiAgentId: string, sessionId: string, userId: UserId): void {
+    if (!sessionId) return;
+    getConnection().prepare(
+      `INSERT OR IGNORE INTO multi_agent_sessions (session_id, multi_agent_id, user_id, role, created_at)
+       VALUES (?, ?, ?, 'member', ?)`,
+    ).run(sessionId, multiAgentId, userId, now());
+  },
+
+  /** 原子更新單一成員 session（僅當該成員仍存在於目前定義時寫入；保留歷史 session 登記供側邊欄過濾與刪除清理） */
   upsertMemberSession(id: string, memberId: string, session: MemberSession, threadId = 'default'): void {
     const db = getConnection();
     db.transaction(() => {
@@ -285,11 +287,6 @@ export const multiAgentsDb = {
         threadId === 'default' ? row.member_sessions_json : (tRow?.member_sessions_json ?? null),
         {},
       );
-      const prev = sessions[memberId];
-      if (prev?.sessionId && prev.sessionId !== session.sessionId) {
-        db.prepare("DELETE FROM multi_agent_sessions WHERE session_id = ? AND multi_agent_id = ? AND role = 'member'")
-          .run(prev.sessionId, id);
-      }
       sessions[memberId] = session;
       if (threadId === 'default') {
         db.prepare('UPDATE multi_agents SET member_sessions_json = ? WHERE id = ?')
@@ -312,12 +309,8 @@ export const multiAgentsDb = {
     const pruneJson = (raw: string): { changed: boolean; next: Record<string, MemberSession> } => {
       const sessions = parse<Record<string, MemberSession>>(raw, {});
       let changed = false;
-      for (const [key, val] of Object.entries(sessions)) {
+      for (const [key] of Object.entries(sessions)) {
         if (!valid.has(key)) {
-          if (val?.sessionId) {
-            db.prepare("DELETE FROM multi_agent_sessions WHERE session_id = ? AND multi_agent_id = ? AND role = 'member'")
-              .run(val.sessionId, id);
-          }
           delete sessions[key];
           changed = true;
         }
@@ -389,6 +382,74 @@ export const multiAgentsDb = {
     const row = getConnection().prepare('SELECT multi_agent_id, run_id, node_id, user_id FROM workflow_sessions WHERE session_id = ?')
       .get(sessionId) as { multi_agent_id: string; run_id: string; node_id: string; user_id: number } | undefined;
     return row ? { multiAgentId: row.multi_agent_id, runId: row.run_id, nodeId: row.node_id, userId: row.user_id } : null;
+  },
+
+  /** 查詢聊天室成員會話的元資料（供 GET /api/providers/sessions/:sessionId 在 sessions 表尚未同步時回退） */
+  getMemberSessionMeta(sessionId: string): {
+    multiAgentId: string;
+    userId: number;
+    provider: LLMProvider;
+    memberName: string | null;
+    workspacePath: string | null;
+  } | null {
+    const db = getConnection();
+    const owner = db.prepare(
+      "SELECT multi_agent_id, user_id FROM multi_agent_sessions WHERE session_id = ? AND role = 'member'",
+    ).get(sessionId) as { multi_agent_id: string; user_id: number } | undefined;
+    if (!owner) return null;
+    const agent = db.prepare('SELECT definition_json, member_sessions_json, workspace_path FROM multi_agents WHERE id = ?')
+      .get(owner.multi_agent_id) as { definition_json: string | null; member_sessions_json: string; workspace_path: string } | undefined;
+    if (!agent) return null;
+
+    // 1. 優先從訊息作者快照取得精確的 provider 與成員名稱（涵蓋重建前的歷史會話與剛啟動的會話）
+    const msgRows = db.prepare(
+      "SELECT author_snapshot_json FROM multi_agent_messages WHERE multi_agent_id = ? AND author_kind = 'member' AND author_snapshot_json LIKE ? ORDER BY seq DESC LIMIT 5",
+    ).all(owner.multi_agent_id, `%${sessionId}%`) as Array<{ author_snapshot_json: string | null }>;
+    for (const r of msgRows) {
+      const author = parse<ChatMessage['author']>(r.author_snapshot_json, null);
+      if (author?.sessionId === sessionId) {
+        return {
+          multiAgentId: owner.multi_agent_id,
+          userId: owner.user_id,
+          provider: author.provider ?? 'claude',
+          memberName: author.name ?? null,
+          workspacePath: agent.workspace_path,
+        };
+      }
+    }
+
+    // 2. 回退掃描 default 與子對話的 member_sessions_json
+    const def = parse<{ members?: Array<{ id: string; name?: string; provider?: LLMProvider }> } | null>(agent.definition_json, null);
+    const findInSessions = (raw: string) => {
+      const map = parse<Record<string, MemberSession>>(raw, {});
+      for (const [memberId, entry] of Object.entries(map)) {
+        if (entry?.sessionId === sessionId) {
+          const member = def?.members?.find((m) => m.id === memberId);
+          return {
+            provider: entry.provider ?? member?.provider ?? 'claude',
+            memberName: member?.name ?? null,
+          };
+        }
+      }
+      return null;
+    };
+    const found = findInSessions(agent.member_sessions_json) ?? (() => {
+      const threads = db.prepare('SELECT member_sessions_json FROM multi_agent_threads WHERE multi_agent_id = ?')
+        .all(owner.multi_agent_id) as Array<{ member_sessions_json: string }>;
+      for (const t of threads) {
+        const hit = findInSessions(t.member_sessions_json);
+        if (hit) return hit;
+      }
+      return null;
+    })();
+
+    return {
+      multiAgentId: owner.multi_agent_id,
+      userId: owner.user_id,
+      provider: found?.provider ?? 'claude',
+      memberName: found?.memberName ?? null,
+      workspacePath: agent.workspace_path,
+    };
   },
 
   /** 查詢會話是否屬於某個多 Agent（工作流節點／建立器／聊天室成員），供擁有者授權檢查 */
@@ -540,7 +601,17 @@ export const multiAgentsDb = {
     const db = getConnection();
     return db.transaction(() => {
       const sessions = this.getMemberSessions(multiAgentId, threadId);
-      const sessionIds = Object.values(sessions).map((s) => s?.sessionId).filter((s): s is string => Boolean(s));
+      const idSet = new Set<string>(
+        Object.values(sessions).map((s) => s?.sessionId).filter((s): s is string => Boolean(s)),
+      );
+      const msgRows = db.prepare(
+        "SELECT author_snapshot_json FROM multi_agent_messages WHERE multi_agent_id = ? AND thread_id = ? AND author_snapshot_json IS NOT NULL",
+      ).all(multiAgentId, threadId) as Array<{ author_snapshot_json: string }>;
+      for (const r of msgRows) {
+        const author = parse<ChatMessage['author']>(r.author_snapshot_json, null);
+        if (author?.sessionId) idSet.add(author.sessionId);
+      }
+      const sessionIds = [...idSet];
       for (const sid of sessionIds) {
         db.prepare("DELETE FROM multi_agent_sessions WHERE session_id = ? AND multi_agent_id = ? AND role = 'member'")
           .run(sid, multiAgentId);

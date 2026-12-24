@@ -363,6 +363,10 @@ export class ChatroomDispatcher {
         persist: true,
         onSessionId: (sid) => {
           activeSessionId = sid;
+          // 立即登記為聊天室成員會話，避免串流期間洩漏至主側邊欄、支援多用戶隔離與「查看過程」回退
+          if (!this.isDeletingThread(agent.id, turn.threadId)) {
+            multiAgentsDb.registerMemberSession(agent.id, sid, agent.userId);
+          }
           this.emitDelta(agent, turn.turnId, message.id, member.id, content, turn.threadId, {
             sessionId: sid,
             toolName: activeTool,
@@ -395,8 +399,11 @@ export class ChatroomDispatcher {
     };
 
     let { result, content, finishReason }: { result: Awaited<ReturnType<AgentCall['run']>>; content: string; finishReason: string | null } = await run(session?.sessionId ?? null, !session, replay.items, replay.truncated);
-    // 續接失敗：清除 session 重建後重試一次
+    // 續接失敗：清除舊串流狀態與 session 重建後重試一次
+    let retried = false;
     if (session && result.status === 'failed' && !turn.stopping) {
+      retried = true;
+      this.emitDelta(agent, turn.turnId, message.id, member.id, '', turn.threadId, { toolName: null });
       const full = replayHistory(multiAgentsDb.listMessagesAfter(agent.id, 0, turn.threadId));
       ({ result, content, finishReason } = await run(null, true, full.items, full.truncated));
     }
@@ -409,20 +416,18 @@ export class ChatroomDispatcher {
     }
     const isError = finishReason === 'error' || finishReason === 'timeout';
     const finalContent = isError && !content ? (result.error ?? '回覆失敗') : content;
-    const finalSessionId = result.sessionId ?? session?.sessionId;
+    const finalSessionId = retried ? result.sessionId : (result.sessionId ?? session?.sessionId);
     multiAgentsDb.updateMessage(message.id, {
       content: finalContent,
       status: isError ? 'error' : 'done',
       finishReason,
-      ...(finalSessionId ? {
-        author: {
-          name: member.name,
-          provider: member.provider,
-          model: member.model,
-          color: member.color,
-          sessionId: finalSessionId,
-        },
-      } : {}),
+      author: {
+        name: member.name,
+        provider: member.provider,
+        model: member.model,
+        color: member.color,
+        ...(finalSessionId ? { sessionId: finalSessionId } : {}),
+      },
     });
 
     // 更新 session：只有拿到 sessionId 才保存；完整成功才推進游標；若成員在回合中已被移除或對話正在刪除則不再寫回

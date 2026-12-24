@@ -59,6 +59,16 @@ export function useChatroom(multiAgentId: string) {
       );
       if (seq !== requestSeqRef.current) return;
       setMessages(data.messages);
+      const streamingIds = new Set(data.messages.filter((m) => m.status === 'streaming').map((m) => m.id));
+      setActiveTools((prev) => {
+        let changed = false;
+        const next: Record<string, string> = {};
+        for (const [id, tool] of Object.entries(prev)) {
+          if (streamingIds.has(id)) next[id] = tool;
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
       setActiveTurns((prev) => ({ ...prev, [threadId]: data.activeTurnId }));
       setHasMore(data.messages.length === PAGE);
     } catch (err) {
@@ -216,16 +226,16 @@ export function useChatroom(multiAgentId: string) {
           )));
         }
       }
+      if (event.message.status !== 'streaming') {
+        setActiveTools((prev) => {
+          if (!(event.message.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[event.message.id];
+          return next;
+        });
+      }
       if (evThreadId === selectedThreadRef.current) {
         setMessages((current) => upsert(current, event.message));
-        if (event.message.status !== 'streaming') {
-          setActiveTools((prev) => {
-            if (!(event.message.id in prev)) return prev;
-            const next = { ...prev };
-            delete next[event.message.id];
-            return next;
-          });
-        }
       }
     } else if (evThreadId === selectedThreadRef.current) {
       setMessages((current) => current.map((m) => (

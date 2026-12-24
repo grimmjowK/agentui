@@ -154,6 +154,45 @@ test('GET /api/providers/sessions/:sessionId 支援尚未寫入 sessions 表的�
   });
 });
 
+test('GET /api/providers/sessions/:sessionId 支援尚未寫入 sessions 表的聊天室成員會話，且拒絕非擁有者讀取', async () => {
+  await withTestApp(async (baseUrl, tmpDir) => {
+    const agent = multiAgentsDb.create(1, { kind: 'chatroom', name: 'room', workspacePath: tmpDir });
+    multiAgentsDb.setDefinition(1, agent.id, {
+      members: [{ id: 'pm', name: '產品經理', persona: 'p', provider: 'codex', model: 'gpt-5' }],
+      rules: { text: '', allowAiMentions: false, maxAiRepliesPerTurn: 2, unmentionedBehavior: 'all' },
+    });
+    multiAgentsDb.registerMemberSession(agent.id, 'chatroom-live-sid', 1);
+    multiAgentsDb.appendMessage({
+      multiAgentId: agent.id,
+      threadId: 'default',
+      turnId: null,
+      authorKind: 'member',
+      memberId: 'pm',
+      author: { name: '產品經理', provider: 'codex', model: 'gpt-5', sessionId: 'chatroom-live-sid' },
+      content: '',
+      status: 'streaming',
+      finishReason: null,
+    });
+
+    const okRes = await fetch(`${baseUrl}/api/providers/sessions/chatroom-live-sid`, {
+      headers: { 'x-test-user': '1' },
+    });
+    assert.equal(okRes.status, 200);
+    const { data } = await okRes.json() as {
+      data: { provider: string; projectPath: string; summary: string; workflow: unknown };
+    };
+    assert.equal(data.provider, 'codex');
+    assert.equal(data.projectPath, tmpDir);
+    assert.equal(data.summary, '產品經理');
+    assert.equal(data.workflow, null);
+
+    const forbiddenRes = await fetch(`${baseUrl}/api/providers/sessions/chatroom-live-sid`, {
+      headers: { 'x-test-user': '2' },
+    });
+    assert.equal(forbiddenRes.status, 404);
+  });
+});
+
 test('getArchivedProjectsWithSessions 排除多 Agent 專屬工作目錄與內部會話', async () => {
   await withTestApp(async (_baseUrl, tmpDir) => {
     const normalProj = path.join(tmpDir, 'normal');

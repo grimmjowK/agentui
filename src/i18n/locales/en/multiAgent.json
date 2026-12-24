@@ -98,9 +98,11 @@
     },
     "tool": {
       "title": "Tool approval: {{tool}}",
+      "interactiveTitle": "Input required: {{tool}}",
       "planTitle": "The model finished planning and wants to proceed",
       "allow": "Allow",
-      "deny": "Deny"
+      "deny": "Deny",
+      "openToAnswer": "Open session to answer"
     },
     "startInput": "Input for this run (optional)",
     "startInputPlaceholder": "Passed to the entry steps, e.g. only process ticket 18350",
@@ -128,6 +130,7 @@
     "allowAiMentions": "Allow agents to @ each other",
     "maxAiRepliesPerTurn": "Max agent replies per message",
     "memberTimeoutSec": "Per-reply timeout (sec)",
+    "invalidTimeout": "Timeout must be an integer between {{min}} and {{max}} sec",
     "noLimit": "No limit",
     "openSession": "View session",
     "runningTool": "Running tool: {{tool}}",

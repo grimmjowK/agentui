@@ -492,11 +492,7 @@ function MessageBubble({ message, activeTool, models, onCancelQueued }: {
             </div>
           )}
         </div>
-        {streaming && sessionId && (
-          <div className="mt-2">
-            <NodeToolApprovals sessionId={sessionId} />
-          </div>
-        )}
+        {streaming && sessionId && <NodeToolApprovals sessionId={sessionId} className="mt-2" />}
         {finishKey && <div className="mt-1 text-[11px] text-muted-foreground">{t(finishKey)}</div>}
       </div>
     </div>
@@ -782,9 +778,43 @@ function MemberCard({ member, models, onSave }: {
 function RulesForm({ rules, onSave }: { rules: ChatRules; onSave: (rules: ChatRules) => Promise<void> }) {
   const { t } = useTranslation('multiAgent');
   const [draft, setDraft] = useState(rules);
+  const [timeoutText, setTimeoutText] = useState(
+    typeof rules.memberTimeoutSec === 'number' && Number.isFinite(rules.memberTimeoutSec)
+      ? String(rules.memberTimeoutSec)
+      : '',
+  );
   const [status, setStatus] = useState<string | null>(null);
-  useEffect(() => setDraft(rules), [rules]);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(rules);
+  useEffect(() => {
+    setDraft(rules);
+    setTimeoutText(
+      typeof rules.memberTimeoutSec === 'number' && Number.isFinite(rules.memberTimeoutSec)
+        ? String(rules.memberTimeoutSec)
+        : '',
+    );
+  }, [rules]);
+
+  const parsedTimeout = (() => {
+    const trimmed = timeoutText.trim();
+    if (trimmed === '') return { valid: true as const, value: undefined as number | undefined };
+    const num = Number(trimmed);
+    if (!Number.isInteger(num) || num < MEMBER_TIMEOUT_SEC_RANGE[0] || num > MEMBER_TIMEOUT_SEC_RANGE[1]) {
+      return { valid: false as const, value: undefined as number | undefined };
+    }
+    return { valid: true as const, value: num };
+  })();
+
+  const normalizeRules = (r: ChatRules): ChatRules => {
+    const next = { ...r };
+    if (next.memberTimeoutSec === null || next.memberTimeoutSec === undefined) {
+      delete next.memberTimeoutSec;
+    }
+    return next;
+  };
+  const nextRules: ChatRules = normalizeRules({
+    ...draft,
+    memberTimeoutSec: parsedTimeout.valid ? parsedTimeout.value : draft.memberTimeoutSec,
+  });
+  const dirty = !parsedTimeout.valid || JSON.stringify(nextRules) !== JSON.stringify(normalizeRules(rules));
   const intField = (key: 'maxAiRepliesPerTurn', range: readonly [number, number]) => (
     <input
       type="number"
@@ -821,10 +851,10 @@ function RulesForm({ rules, onSave }: { rules: ChatRules; onSave: (rules: ChatRu
           max={MEMBER_TIMEOUT_SEC_RANGE[1]}
           step={1}
           placeholder={t('chatroom.noLimit')}
-          value={typeof draft.memberTimeoutSec === 'number' && Number.isFinite(draft.memberTimeoutSec) ? draft.memberTimeoutSec : ''}
+          value={timeoutText}
           onChange={(event) => {
-            const raw = event.target.value.trim();
-            setDraft((d) => ({ ...d, memberTimeoutSec: raw === '' ? null : event.target.valueAsNumber }));
+            setTimeoutText(event.target.value);
+            setStatus(null);
           }}
           className="w-24 rounded-lg border border-border/70 bg-background px-2 py-1 text-right text-sm placeholder:text-muted-foreground/60 focus:border-primary/50 focus:outline-none"
         />
@@ -861,8 +891,12 @@ function RulesForm({ rules, onSave }: { rules: ChatRules; onSave: (rules: ChatRu
           type="button"
           disabled={!dirty}
           onClick={() => {
+            if (!parsedTimeout.valid) {
+              setStatus(t('chatroom.invalidTimeout', { min: MEMBER_TIMEOUT_SEC_RANGE[0], max: MEMBER_TIMEOUT_SEC_RANGE[1] }));
+              return;
+            }
             setStatus(null);
-            onSave(draft).then(() => setStatus(t('chatroom.saved'))).catch((error: Error) => setStatus(error.message));
+            onSave(nextRules).then(() => setStatus(t('chatroom.saved'))).catch((error: Error) => setStatus(error.message));
           }}
           className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
         >

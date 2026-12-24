@@ -207,3 +207,41 @@ test('listPending 只列出該使用者的項目，可依會話過濾', () => {
   assert.equal(approvals.listPending('u1')[0].provider, 'codex');
   assert.deepEqual(approvals.listPending(null), []);
 });
+
+test('approval has no default timeout unless CODEX_TOOL_APPROVAL_TIMEOUT_MS or timeoutMs is set', async () => {
+  const prev = process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS;
+  delete process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS;
+  try {
+    const approvals = new CodexApprovals();
+    const cards: Record<string, any>[] = [];
+    approvals.add({
+      userId: 'u',
+      threadId: 't',
+      turnId: 'turn',
+      instanceId: 'r-no-timeout',
+      request: wire({ id: 1, method: 'item/commandExecution/requestApproval', params: {} }),
+      reply: () => {},
+      notify: (msg) => { if (msg.kind === 'permission_request') cards.push(msg); },
+    });
+    assert.equal(cards[0]?.context?.expiresAt, undefined, '預設不應設 expiresAt');
+
+    process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS = '20';
+    const replies: unknown[] = [];
+    const envCards: Record<string, any>[] = [];
+    approvals.add({
+      userId: 'u',
+      threadId: 't',
+      turnId: 'turn',
+      instanceId: 'r-env-timeout',
+      request: wire({ id: 2, method: 'item/commandExecution/requestApproval', params: {} }),
+      reply: (res) => replies.push(res),
+      notify: (msg) => { if (msg.kind === 'permission_request') envCards.push(msg); },
+    });
+    assert.equal(typeof envCards[0]?.context?.expiresAt, 'number', '設定環境變數後應帶 expiresAt');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual(replies, [{ decision: 'decline' }]);
+  } finally {
+    if (prev === undefined) delete process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS;
+    else process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS = prev;
+  }
+});

@@ -228,6 +228,7 @@ export class AgentCall {
         }
         break;
       case 'tool_use': {
+        if (this.aborted) break;
         this.clearWaiting();
         const name = typeof event.toolName === 'string' && event.toolName
           ? event.toolName
@@ -238,6 +239,7 @@ export class AgentCall {
         break;
       }
       case 'tool_result':
+        if (this.aborted) break;
         this.clearWaiting();
         this.options.onToolActivity?.(null);
         break;

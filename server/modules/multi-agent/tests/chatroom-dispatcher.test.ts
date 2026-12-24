@@ -49,7 +49,7 @@ test('@ 單一角色只有該成員回覆；@所有人 依序回覆', async () =
     dispatcher.send(agent(), '@所有人 說說');
     await dispatcher.idle(id);
     assert.deepEqual(replies(id).map((m) => m.content), ['產品經理', '產品經理', '審稿人']);
-    assert.equal(mock.calls[0].options.permissionMode, 'bypassPermissions', 'Claude 成員預設 bypassPermissions');
+    assert.equal(mock.calls[0].options.permissionMode, 'default', 'Claude 成員預設走 provider default 權限模式，避免靜默提權');
   });
 });
 
@@ -114,16 +114,24 @@ test('停止本輪：目前回覆中止、待發言成員不再回覆；舊 turn
   });
 });
 
-test('超時取消並計入上限（可由規則 memberTimeoutSec 設定）', async () => {
+test('超時取消並計入上限：預設不超時，rules.memberTimeoutSec 可設定超時', async () => {
   await withDb(async () => {
     agentCallTiming.tickMs = 5;
     try {
-      const { dispatcher, agent, id } = setup(twoMembers({ maxAiRepliesPerTurn: 1 }), async ({ aborted }) => {
+      // 1. 預設（未設 memberTimeoutSec 且未傳建構器 timeoutMs）不應觸發超時
+      const noTimeout = setup(twoMembers({ maxAiRepliesPerTurn: 1 }), say('slow-ok', 35));
+      noTimeout.dispatcher.send(noTimeout.agent(), '@產品經理 慢慢做');
+      await noTimeout.dispatcher.idle(noTimeout.id);
+      assert.equal(replies(noTimeout.id)[0].content, 'slow-ok');
+      assert.equal(replies(noTimeout.id)[0].finishReason, null);
+
+      // 2. rules.memberTimeoutSec 生效
+      const withRule = setup(twoMembers({ maxAiRepliesPerTurn: 1, memberTimeoutSec: 0.03 }), async ({ aborted }) => {
         while (!aborted()) await tick(2);
-      }, 30);
-      dispatcher.send(agent(), '@所有人 想很久');
-      await dispatcher.idle(id);
-      const r = replies(id);
+      });
+      withRule.dispatcher.send(withRule.agent(), '@所有人 想很久');
+      await withRule.dispatcher.idle(withRule.id);
+      const r = replies(withRule.id);
       assert.equal(r[0].finishReason, 'timeout');
       assert.equal(r[0].status, 'error');
       assert.equal(r.filter((m) => m.authorKind === 'member').length, 1);
@@ -133,11 +141,13 @@ test('超時取消並計入上限（可由規則 memberTimeoutSec 設定）', as
   });
 });
 
-test('多段輸出合併保留，且成員 sessionId 與工具事件推送給前端', async () => {
+test('多段輸出合併保留，成員 sessionId 串流期間即登記，且工具事件推送給前端', async () => {
   await withDb(async () => {
     const events: any[] = [];
+    const ownerDuringStream: Array<ReturnType<typeof multiAgentsDb.getMultiAgentSessionOwner>> = [];
     const mock = createMockRuntime(async ({ writer, sessionId }) => {
       writer.send({ kind: 'text', role: 'assistant', content: '第一段分析', sessionId });
+      ownerDuringStream.push(multiAgentsDb.getMultiAgentSessionOwner(sessionId));
       writer.send({ kind: 'tool_use', id: 't1', toolName: 'Bash', sessionId });
       writer.send({ kind: 'tool_result', id: 't1', content: 'ok', sessionId });
       writer.send({ kind: 'text', role: 'assistant', content: '第二段結論', sessionId });
@@ -151,10 +161,90 @@ test('多段輸出合併保留，且成員 sessionId 與工具事件推送給前
     multiAgentsDb.setDefinition(1, created.id, twoMembers());
     dispatcher.send({ ...multiAgentsDb.getById(created.id)! }, '@產品經理 看一下');
     await dispatcher.idle(created.id);
+    assert.equal(ownerDuringStream[0]?.role, 'member', '串流期間即應登記至 multi_agent_sessions');
+    assert.equal(ownerDuringStream[0]?.multiAgentId, created.id);
     const [reply] = replies(created.id);
     assert.equal(reply.content, '第一段分析\n\n第二段結論');
     assert.equal(reply.author?.sessionId, 's1');
     assert.ok(events.some((e) => e.type === 'multi-agent-message' && e.kind === 'delta' && e.toolName === 'Bash'));
+  });
+});
+
+test('續接失敗重試會重置前端串流與工具狀態，且重試未取得新 sessionId 時不回落至失效 sessionId', async () => {
+  await withDb(async () => {
+    const events: any[] = [];
+    let attempt = 0;
+    const mock = createMockRuntime(async (ctx) => {
+      attempt += 1;
+      if (attempt === 1) {
+        await say('first')(ctx);
+        return;
+      }
+      if (attempt === 2) {
+        ctx.writer.send({ kind: 'tool_use', id: 't1', toolName: 'Bash', sessionId: ctx.sessionId });
+        ctx.writer.send({ kind: 'error', content: 'resume failed', sessionId: ctx.sessionId });
+        return;
+      }
+      throw new Error('retry failed before session');
+    });
+    const rawStart = mock.runtime.start.bind(mock.runtime);
+    const runtimeNoSidOnRetry = {
+      ...mock.runtime,
+      start: async (prompt: string, options: any, writer: any) => {
+        if (attempt === 2) throw new Error('retry failed before session');
+        return rawStart(prompt, options, writer);
+      },
+    };
+    const dispatcher = new ChatroomDispatcher({
+      resolveRuntime: () => runtimeNoSidOnRetry,
+      publish: (_userId, event) => events.push(event),
+    });
+    const created = multiAgentsDb.create(1, { kind: 'chatroom', name: 'room', workspacePath: '/tmp' });
+    multiAgentsDb.setDefinition(1, created.id, { members: [member('pm', '產品經理')], rules: defaultChatRules(1) });
+    dispatcher.send({ ...multiAgentsDb.getById(created.id)! }, '第一句');
+    await dispatcher.idle(created.id);
+    events.length = 0;
+
+    dispatcher.send({ ...multiAgentsDb.getById(created.id)! }, '第二句');
+    await dispatcher.idle(created.id);
+    assert.ok(
+      events.some((e) => e.type === 'multi-agent-message' && e.kind === 'delta' && e.content === '' && e.toolName === null),
+      '重試前應發送重置 delta 清除舊工具與部分文字',
+    );
+    const secondReply = replies(created.id).at(-1)!;
+    assert.equal(secondReply.status, 'error');
+    assert.equal(secondReply.author?.sessionId, undefined, '重試失敗未取得新 sessionId 時不得保留失效的舊 sessionId');
+  });
+});
+
+test('重建 session 後保留舊 session 的 multi_agent_sessions 登記，刪除對話時一併回收所有歷史 session', async () => {
+  await withDb(async () => {
+    const { dispatcher, agent, id } = setup(
+      { members: [member('pm', '產品經理')], rules: defaultChatRules(1) },
+      say('ok'),
+    );
+    const thread = multiAgentsDb.createThread(id, 'rebuild-thread');
+    dispatcher.send(agent(), '第一句', thread.id);
+    await dispatcher.idle(id);
+    const s1 = multiAgentsDb.getMemberSessions(id, thread.id).pm?.sessionId!;
+    assert.ok(s1);
+
+    // 切換 provider 觸發 session 重建
+    const def = agent().definition as ChatroomDef;
+    multiAgentsDb.setDefinition(1, id, { ...def, members: [{ ...def.members[0], provider: 'codex', model: 'gpt-5' }] });
+    dispatcher.send(agent(), '第二句', thread.id);
+    await dispatcher.idle(id);
+    const s2 = multiAgentsDb.getMemberSessions(id, thread.id).pm?.sessionId!;
+    assert.ok(s2 && s2 !== s1);
+
+    assert.equal(multiAgentsDb.getMultiAgentSessionOwner(s1)?.role, 'member', '舊 session 仍受 multi_agent_sessions 保護不洩漏回側邊欄');
+    assert.equal(multiAgentsDb.getMultiAgentSessionOwner(s2)?.role, 'member');
+
+    const del = multiAgentsDb.deleteThread(id, thread.id);
+    assert.equal(del.deleted, true);
+    assert.ok(del.sessionIds.includes(s1) && del.sessionIds.includes(s2), 'deleteThread 應回收全部歷史 sessionId');
+    assert.equal(multiAgentsDb.getMultiAgentSessionOwner(s1), null);
+    assert.equal(multiAgentsDb.getMultiAgentSessionOwner(s2), null);
   });
 });
 
@@ -290,15 +380,15 @@ test('同一聊天室配置下可開啟多個獨立對話，並行執行且訊�
 test('超長回覆仍傳遞本輪要求與截短的成員輸出，儲存內容維持完整', async () => {
   await withDb(async () => {
     const { dispatcher, agent, id, mock } = setup(twoMembers(), async (ctx) => {
-      await say(ctx.prompt.includes('以「產品經理」') ? 'REPORT-BEGIN' + 'x'.repeat(20001) : 'reviewed')(ctx);
+      await say(ctx.prompt.includes('以「產品經理」') ? 'REPORT-BEGIN' + 'x'.repeat(35_000) : 'reviewed')(ctx);
     });
     dispatcher.send(agent(), '@所有人 REVIEW-REQUEST please review the report');
     await dispatcher.idle(id);
     assert.equal(mock.calls.length, 2);
     assert.ok(mock.calls[1].prompt.includes('REVIEW-REQUEST') && mock.calls[1].prompt.includes('REPORT-BEGIN'),
       '下一位成員必須收到使用者要求與前一位的報告');
-    assert.ok(mock.calls[1].prompt.length < 21000);
-    assert.equal(replies(id)[0].content.length, 20013);
+    assert.ok(mock.calls[1].prompt.length < 31_000, '單則超過 30,000 字的回覆於重放時應被截斷');
+    assert.equal(replies(id)[0].content.length, 35_012);
   });
 });
 
