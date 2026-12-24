@@ -589,13 +589,20 @@ export const multiAgentsDb = {
     })();
   },
 
-  updateMessage(id: string, patch: { content?: string; status?: ChatMessageStatus; finishReason?: string | null; turnId?: string }): void {
+  updateMessage(id: string, patch: {
+    content?: string;
+    status?: ChatMessageStatus;
+    finishReason?: string | null;
+    turnId?: string;
+    author?: ChatMessage['author'];
+  }): void {
     const sets: string[] = [];
     const args: unknown[] = [];
     if (patch.content !== undefined) { sets.push('content = ?'); args.push(patch.content); }
     if (patch.status) { sets.push('status = ?'); args.push(patch.status); }
     if (patch.finishReason !== undefined) { sets.push('finish_reason = ?'); args.push(patch.finishReason); }
     if (patch.turnId !== undefined) { sets.push('turn_id = ?'); args.push(patch.turnId); }
+    if (patch.author !== undefined) { sets.push('author_snapshot_json = ?'); args.push(patch.author ? JSON.stringify(patch.author) : null); }
     if (!sets.length) return;
     getConnection().prepare(`UPDATE multi_agent_messages SET ${sets.join(', ')} WHERE id = ?`).run(...args, id);
   },

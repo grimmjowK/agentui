@@ -2,13 +2,15 @@
  * 聊天室頁面：群聊訊息 + @ 候選輸入框 + 右側成員與群聊設定（multi-agent-chatroom spec）。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Archive, ArrowUp, ChevronDown, Clock, History, PanelRightClose, Plus, RotateCcw, Square, Trash2, Users, X } from 'lucide-react';
+import { AlertTriangle, Archive, ArrowUp, ChevronDown, Clock, History, Loader2, MessageSquare, PanelRightClose, Plus, RotateCcw, Square, Trash2, Users, Wrench, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 
 import {
   EVERYONE_NAME,
   MAX_AI_REPLIES_RANGE,
   MEMBER_DEFAULT_PERMISSION_MODE,
+  MEMBER_TIMEOUT_SEC_RANGE,
 } from '../../../../../shared/multiAgent';
 import { Markdown } from '../../../chat/view/subcomponents/Markdown';
 import SessionProviderLogo from '../../../llm-logo-provider/SessionProviderLogo';
@@ -22,6 +24,7 @@ import { readData } from '../../utils/fetchJson';
 import { initialOf, memberColorClass } from '../../utils/memberColor';
 
 import ModelPicker from './ModelPicker';
+import NodeToolApprovals from './NodeToolApprovals';
 import { PermissionSelect } from './WorkflowView';
 
 type ChatroomViewProps = {
@@ -134,6 +137,7 @@ export default function ChatroomView({ agent, isMobile, onAgentChange }: Chatroo
 
         <MessageList
           messages={chat.messages}
+          activeTools={chat.activeTools}
           members={def.members}
           models={models}
           loading={chat.loading}
@@ -330,8 +334,9 @@ function ThreadHistory({
 
 // ----------------- 訊息列表 -----------------
 
-function MessageList({ messages, members, models, loading, hasMore, onLoadEarlier, onCancelQueued }: {
+function MessageList({ messages, activeTools, members, models, loading, hasMore, onLoadEarlier, onCancelQueued }: {
   messages: ChatMessage[];
+  activeTools: Record<string, string>;
   members: ChatMember[];
   models: ModelsByProvider;
   loading: boolean;
@@ -379,7 +384,13 @@ function MessageList({ messages, members, models, loading, hasMore, onLoadEarlie
           </div>
         )}
         {messages.map((message) => (
-          <MessageBubble key={message.id} message={message} models={models} onCancelQueued={onCancelQueued} />
+          <MessageBubble
+            key={message.id}
+            message={message}
+            activeTool={activeTools[message.id] ?? null}
+            models={models}
+            onCancelQueued={onCancelQueued}
+          />
         ))}
       </div>
     </div>
@@ -394,12 +405,14 @@ const FINISH_LABEL: Record<string, string> = {
   interrupted: 'workflow.interrupted',
 };
 
-function MessageBubble({ message, models, onCancelQueued }: {
+function MessageBubble({ message, activeTool, models, onCancelQueued }: {
   message: ChatMessage;
+  activeTool: string | null;
   models: ModelsByProvider;
   onCancelQueued: (id: string) => Promise<void>;
 }) {
   const { t } = useTranslation('multiAgent');
+  const navigate = useNavigate();
 
   if (message.authorKind === 'system') {
     return <div className="text-center text-xs text-muted-foreground">— {message.content} —</div>;
@@ -430,6 +443,7 @@ function MessageBubble({ message, models, onCancelQueued }: {
   const author = message.author ?? { name: '?' };
   const streaming = message.status === 'streaming';
   const finishKey = message.finishReason ? FINISH_LABEL[message.finishReason] : null;
+  const sessionId = author.sessionId;
   return (
     <div className="flex items-start gap-2.5">
       <span className={cn('mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-semibold', memberColorClass(message.memberId ?? author.name))}>
@@ -444,6 +458,17 @@ function MessageBubble({ message, models, onCancelQueued }: {
               {author.model ? modelLabel(models, author.provider, author.model) : null}
             </span>
           )}
+          {sessionId && (
+            <button
+              type="button"
+              onClick={() => navigate(`/session/${encodeURIComponent(sessionId)}`)}
+              className="ml-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              title={t('chatroom.openSession')}
+            >
+              <MessageSquare className="h-3 w-3" />
+              <span>{t('chatroom.openSession')}</span>
+            </button>
+          )}
         </div>
         <div className={cn(
           'rounded-2xl rounded-tl-md border border-border/60 bg-card px-3.5 py-2 text-sm',
@@ -451,12 +476,27 @@ function MessageBubble({ message, models, onCancelQueued }: {
         )}>
           {message.content ? (
             <Markdown className="prose prose-sm max-w-none dark:prose-invert">{message.content}</Markdown>
-          ) : streaming ? (
+          ) : streaming && !activeTool ? (
             <span className="inline-flex gap-1 py-1">
               {[0, 1, 2].map((i) => <span key={i} className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60" style={{ animationDelay: `${i * 120}ms` }} />)}
             </span>
           ) : null}
+          {streaming && activeTool && (
+            <div className={cn(
+              'flex items-center gap-1.5 text-xs text-muted-foreground',
+              message.content && 'mt-2 border-t border-border/50 pt-2',
+            )}>
+              <Loader2 className="h-3 w-3 animate-spin text-primary" />
+              <Wrench className="h-3 w-3" />
+              <span>{t('chatroom.runningTool', { tool: activeTool })}</span>
+            </div>
+          )}
         </div>
+        {streaming && sessionId && (
+          <div className="mt-2">
+            <NodeToolApprovals sessionId={sessionId} />
+          </div>
+        )}
         {finishKey && <div className="mt-1 text-[11px] text-muted-foreground">{t(finishKey)}</div>}
       </div>
     </div>
@@ -772,6 +812,22 @@ function RulesForm({ rules, onSave }: { rules: ChatRules; onSave: (rules: ChatRu
       <label className="flex items-center justify-between gap-3 text-sm">
         <span className="text-foreground">{t('chatroom.maxAiRepliesPerTurn')}</span>
         {intField('maxAiRepliesPerTurn', MAX_AI_REPLIES_RANGE)}
+      </label>
+      <label className="flex items-center justify-between gap-3 text-sm">
+        <span className="text-foreground">{t('chatroom.memberTimeoutSec')}</span>
+        <input
+          type="number"
+          min={MEMBER_TIMEOUT_SEC_RANGE[0]}
+          max={MEMBER_TIMEOUT_SEC_RANGE[1]}
+          step={1}
+          placeholder={t('chatroom.noLimit')}
+          value={typeof draft.memberTimeoutSec === 'number' && Number.isFinite(draft.memberTimeoutSec) ? draft.memberTimeoutSec : ''}
+          onChange={(event) => {
+            const raw = event.target.value.trim();
+            setDraft((d) => ({ ...d, memberTimeoutSec: raw === '' ? null : event.target.valueAsNumber }));
+          }}
+          className="w-24 rounded-lg border border-border/70 bg-background px-2 py-1 text-right text-sm placeholder:text-muted-foreground/60 focus:border-primary/50 focus:outline-none"
+        />
       </label>
       <label className="flex items-center justify-between gap-3 text-sm">
         <span className="text-foreground">{t('chatroom.allowAiMentions')}</span>

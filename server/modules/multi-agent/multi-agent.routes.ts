@@ -371,7 +371,7 @@ router.post('/:id/messages', asyncHandler(async (req: Request, res: Response) =>
   }
   const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
   if (!content) throw badRequest('content is required');
-  if (content.length > 20_000) throw badRequest('content is too long');
+  if (content.length > 200_000) throw badRequest('content is too long');
   res.status(201).json(createApiSuccessResponse(chatroomDispatcher.send(agent, content, threadId)));
 }));
 

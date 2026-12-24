@@ -13,7 +13,17 @@ const PAGE = 50;
 
 type MessageEvent =
   | { type: 'multi-agent-message'; multiAgentId: string; threadId?: string; kind: 'upsert'; message: ChatMessage }
-  | { type: 'multi-agent-message'; multiAgentId: string; threadId?: string; kind: 'delta'; messageId: string; content: string; turnId: string }
+  | {
+    type: 'multi-agent-message';
+    multiAgentId: string;
+    threadId?: string;
+    kind: 'delta';
+    messageId: string;
+    content: string;
+    turnId: string;
+    sessionId?: string;
+    toolName?: string | null;
+  }
   | { type: 'multi-agent-turn'; multiAgentId: string; threadId?: string; turnId: string; status: string };
 
 function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
@@ -31,6 +41,7 @@ export function useChatroom(multiAgentId: string) {
   const [selectedThreadId, setSelectedThreadId] = useState<string>('default');
   const [activeTurns, setActiveTurns] = useState<Record<string, string | null>>({});
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [activeTools, setActiveTools] = useState<Record<string, string>>({});
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +106,7 @@ export function useChatroom(multiAgentId: string) {
     setSelectedThreadId('default');
     setActiveTurns({});
     setMessages([]);
+    setActiveTools({});
     setHasMore(false);
     setLoading(true);
     setError(null);
@@ -206,9 +218,36 @@ export function useChatroom(multiAgentId: string) {
       }
       if (evThreadId === selectedThreadRef.current) {
         setMessages((current) => upsert(current, event.message));
+        if (event.message.status !== 'streaming') {
+          setActiveTools((prev) => {
+            if (!(event.message.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[event.message.id];
+            return next;
+          });
+        }
       }
     } else if (evThreadId === selectedThreadRef.current) {
-      setMessages((current) => current.map((m) => (m.id === event.messageId ? { ...m, content: event.content } : m)));
+      setMessages((current) => current.map((m) => (
+        m.id === event.messageId
+          ? {
+            ...m,
+            content: event.content,
+            ...(event.sessionId && m.author ? { author: { ...m.author, sessionId: event.sessionId } } : {}),
+          }
+          : m
+      )));
+      if (event.toolName !== undefined) {
+        setActiveTools((prev) => {
+          if (!event.toolName) {
+            if (!(event.messageId in prev)) return prev;
+            const next = { ...prev };
+            delete next[event.messageId];
+            return next;
+          }
+          return { ...prev, [event.messageId]: event.toolName };
+        });
+      }
     }
   }, [latestMessage, multiAgentId]);
 
@@ -263,6 +302,7 @@ export function useChatroom(multiAgentId: string) {
     restoreThread,
     activeTurns,
     messages,
+    activeTools,
     activeTurnId,
     hasMore,
     loading,

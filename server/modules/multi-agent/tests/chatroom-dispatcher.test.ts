@@ -49,7 +49,7 @@ test('@ 單一角色只有該成員回覆；@所有人 依序回覆', async () =
     dispatcher.send(agent(), '@所有人 說說');
     await dispatcher.idle(id);
     assert.deepEqual(replies(id).map((m) => m.content), ['產品經理', '產品經理', '審稿人']);
-    assert.equal(mock.calls[0].options.permissionMode, 'plan', 'Claude 成員預設 plan');
+    assert.equal(mock.calls[0].options.permissionMode, 'bypassPermissions', 'Claude 成員預設 bypassPermissions');
   });
 });
 
@@ -114,7 +114,7 @@ test('停止本輪：目前回覆中止、待發言成員不再回覆；舊 turn
   });
 });
 
-test('超時取消並計入上限', async () => {
+test('超時取消並計入上限（可由規則 memberTimeoutSec 設定）', async () => {
   await withDb(async () => {
     agentCallTiming.tickMs = 5;
     try {
@@ -130,6 +130,31 @@ test('超時取消並計入上限', async () => {
     } finally {
       agentCallTiming.tickMs = 1000;
     }
+  });
+});
+
+test('多段輸出合併保留，且成員 sessionId 與工具事件推送給前端', async () => {
+  await withDb(async () => {
+    const events: any[] = [];
+    const mock = createMockRuntime(async ({ writer, sessionId }) => {
+      writer.send({ kind: 'text', role: 'assistant', content: '第一段分析', sessionId });
+      writer.send({ kind: 'tool_use', id: 't1', toolName: 'Bash', sessionId });
+      writer.send({ kind: 'tool_result', id: 't1', content: 'ok', sessionId });
+      writer.send({ kind: 'text', role: 'assistant', content: '第二段結論', sessionId });
+      writer.send({ kind: 'complete', exitCode: 0, sessionId });
+    });
+    const dispatcher = new ChatroomDispatcher({
+      resolveRuntime: () => mock.runtime,
+      publish: (_userId, event) => events.push(event),
+    });
+    const created = multiAgentsDb.create(1, { kind: 'chatroom', name: 'room', workspacePath: '/tmp' });
+    multiAgentsDb.setDefinition(1, created.id, twoMembers());
+    dispatcher.send({ ...multiAgentsDb.getById(created.id)! }, '@產品經理 看一下');
+    await dispatcher.idle(created.id);
+    const [reply] = replies(created.id);
+    assert.equal(reply.content, '第一段分析\n\n第二段結論');
+    assert.equal(reply.author?.sessionId, 's1');
+    assert.ok(events.some((e) => e.type === 'multi-agent-message' && e.kind === 'delta' && e.toolName === 'Bash'));
   });
 });
 
