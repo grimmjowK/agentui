@@ -24,6 +24,8 @@ export type AgentCallOptions = {
   onOutput?: (text: string) => void;
   /** 有任何事件時呼叫（用於進度） */
   onEvent?: () => void;
+  /** 工具執行狀態變化（開始執行工具時傳工具名稱，完成或恢復輸出時傳 null） */
+  onToolActivity?: (toolName: string | null) => void;
   /** 審批狀態變化 */
   onApprovalChange?: (waiting: boolean) => void;
   onSessionId?: (sessionId: string) => void;
@@ -77,8 +79,9 @@ export class AgentCall {
   }
 
   get text(): string {
-    // 只取目前串流段落或最後一個非空段落，過濾工具調用前的過場白與舊輪次輸出
-    return this.segment || this.completed.at(-1) || '';
+    // 合併本輪所有非空段落與目前串流段落，避免模型在寫完分析後補調工具導致前面內容被覆蓋
+    const parts = this.segment ? [...this.completed, this.segment] : this.completed;
+    return parts.join('\n\n');
   }
 
   /**
@@ -94,8 +97,9 @@ export class AgentCall {
     const { provider } = this.options;
     const permissionMode = overrides?.permissionMode ?? this.options.permissionMode;
     const model = overrides?.model ?? this.options.model;
-    // 前一輪被中斷時殘留的串流段落，併入已完成的輸出
-    if (this.segment) { this.completed.push(this.segment); this.segment = ''; }
+    // 新一輪清空上一輪的輸出緩衝，避免跨輪次拼接
+    this.completed.length = 0;
+    this.segment = '';
     this.aborted = false;
     this.timedOut = false;
     this.error = null;
@@ -209,6 +213,7 @@ export class AgentCall {
       case 'stream_delta':
         if (typeof event.content === 'string' && !this.aborted) {
           this.clearWaiting();
+          this.options.onToolActivity?.(null);
           this.segment += event.content;
           this.options.onOutput?.(this.text);
         }
@@ -216,14 +221,25 @@ export class AgentCall {
       case 'text':
         if (event.role === 'assistant' && typeof event.content === 'string' && !this.aborted) {
           this.clearWaiting();
+          this.options.onToolActivity?.(null);
           if (event.content.trim()) this.completed.push(event.content);
           this.segment = '';
           this.options.onOutput?.(this.text);
         }
         break;
-      case 'tool_use':
+      case 'tool_use': {
+        this.clearWaiting();
+        const name = typeof event.toolName === 'string' && event.toolName
+          ? event.toolName
+          : typeof event.name === 'string' && event.name
+            ? event.name
+            : 'tool';
+        this.options.onToolActivity?.(name);
+        break;
+      }
       case 'tool_result':
         this.clearWaiting();
+        this.options.onToolActivity?.(null);
         break;
       case 'error':
         this.error = typeof event.content === 'string' && event.content ? event.content : 'Unknown error';

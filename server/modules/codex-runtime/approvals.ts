@@ -17,7 +17,7 @@ type Pending = {
   message: Notification;
   reply: (result: unknown) => void;
   notify: (message: Notification) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
 export class CodexApprovals {
@@ -29,7 +29,11 @@ export class CodexApprovals {
         && pending.turnId === options.turnId && pending.request.id === options.request.id) return id;
     }
     const requestId = randomUUID();
-    const expiresAt = Date.now() + (options.timeoutMs ?? 600000);
+    const envTimeout = Number.parseInt(process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS ?? '', 10);
+    const effectiveTimeoutMs = options.timeoutMs !== undefined
+      ? options.timeoutMs
+      : (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 0);
+    const expiresAt = effectiveTimeoutMs > 0 ? Date.now() + effectiveTimeoutMs : undefined;
     const method = options.request.method!;
     const isPermissions = method === 'item/permissions/requestApproval';
     const isElicitation = method === 'mcpServer/elicitation/request';
@@ -50,12 +54,15 @@ export class CodexApprovals {
       kind: 'permission_request', provider: 'codex', sessionId: options.threadId,
       requestId, toolName: method, input: { ...options.request.params, item: options.item },
       receivedAt: new Date().toISOString(),
-      context: { provider: 'codex', decisions, expiresAt, scope: isPermissions ? 'turn' : 'operation' },
+      context: { provider: 'codex', decisions, ...(expiresAt !== undefined ? { expiresAt } : {}), scope: isPermissions ? 'turn' : 'operation' },
     };
-    const timer = setTimeout(() => {
-      try { this.finish(requestId, isElicitation ? 'cancel' : 'decline', 'expired'); } catch { /* Runtime disconnected. */ }
-    }, expiresAt - Date.now());
-    timer.unref();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (expiresAt !== undefined) {
+      timer = setTimeout(() => {
+        try { this.finish(requestId, isElicitation ? 'cancel' : 'decline', 'expired'); } catch { /* Runtime disconnected. */ }
+      }, Math.max(0, expiresAt - Date.now()));
+      timer.unref();
+    }
     this.pending.set(requestId, { ...options, message, timer });
     options.notify(message);
     return requestId;
@@ -81,7 +88,7 @@ export class CodexApprovals {
     const entry = this.pending.get(requestId);
     if (!entry) return;
     this.pending.delete(requestId);
-    clearTimeout(entry.timer);
+    if (entry.timer) clearTimeout(entry.timer);
     if (decision === 'decline' && !entry.message.context.decisions.includes('decline')
       && entry.message.context.decisions.includes('cancel')) decision = 'cancel';
     try {

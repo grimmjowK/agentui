@@ -45,8 +45,9 @@ export function shouldSuppressClaudeWrappedError(assistantText, errorMessage) {
   return error.includes(probe) || visible.includes(error.slice(0, 160));
 }
 
-// 預設 10 分鐘，與 Codex 審批一致；0 以外的無效值回退預設
-const TOOL_APPROVAL_TIMEOUT_MS = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEOUT_MS, 10) || 600000;
+// 預設不限時（0 = 永久等待直到使用者決定或會話結束）；可透過環境變數指定毫秒上限
+const parsedApprovalTimeout = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEOUT_MS, 10);
+const TOOL_APPROVAL_TIMEOUT_MS = Number.isFinite(parsedApprovalTimeout) && parsedApprovalTimeout > 0 ? parsedApprovalTimeout : 0;
 
 const TOOLS_REQUIRING_INTERACTION = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);

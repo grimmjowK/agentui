@@ -18,9 +18,10 @@ import { PROVIDER_INFO } from '../../../../shared/providers.js';
 
 import { AgentCall, takeRecentWithin, truncateCodePoints, type RuntimeResolver } from './agent-call.js';
 
-export const MEMBER_TIMEOUT_MS = 120_000;
-export const REPLAY_MAX_MESSAGES = 50;
-export const REPLAY_MAX_CHARS = 20_000;
+export const MEMBER_TIMEOUT_MS: number | undefined = undefined;
+export const REPLAY_MAX_MESSAGES = 200;
+export const REPLAY_MAX_CHARS = 120_000;
+export const REPLAY_SINGLE_MESSAGE_MAX_CHARS = 30_000;
 
 type Publish = (userId: string | number, event: unknown) => void;
 type Agent = MultiAgent & { userId: number };
@@ -130,7 +131,7 @@ function replayHistory(history: ChatMessage[]) {
   const request = [...history].reverse().find((message) => message.authorKind === 'user');
   let clipped = false;
   const candidates = history.filter((message) => message !== request).map((message) => {
-    const content = truncateCodePoints(message.content, 6000);
+    const content = truncateCodePoints(message.content, REPLAY_SINGLE_MESSAGE_MAX_CHARS);
     if (content === null) return message;
     clipped = true;
     return { ...message, content };
@@ -159,7 +160,7 @@ export class ChatroomDispatcher {
   private readonly deletingThreads = new Set<string>();
   private readonly publish: Publish;
   private readonly resolveRuntime?: RuntimeResolver;
-  private readonly timeoutMs: number;
+  private readonly timeoutMs: number | undefined;
 
   constructor(deps: ChatroomDispatcherDeps = {}) {
     this.publish = deps.publish ?? sendToUser;
@@ -329,15 +330,27 @@ export class ChatroomDispatcher {
 
     const message = multiAgentsDb.appendMessage({
       multiAgentId: agent.id, threadId: turn.threadId, turnId: turn.turnId, authorKind: 'member', memberId: member.id,
-      author: { name: member.name, provider: member.provider, model: member.model, color: member.color },
+      author: {
+        name: member.name,
+        provider: member.provider,
+        model: member.model,
+        color: member.color,
+        ...(session?.sessionId ? { sessionId: session.sessionId } : {}),
+      },
       content: '', status: 'streaming', finishReason: null,
     });
     this.emitMessage(agent, message);
+
+    const effectiveTimeoutMs = typeof def.rules.memberTimeoutSec === 'number' && def.rules.memberTimeoutSec > 0
+      ? def.rules.memberTimeoutSec * 1000
+      : this.timeoutMs;
 
     const run = async (sessionId: string | null, isNew: boolean, history: ChatMessage[], truncated: boolean) => {
       let content = '';
       const finishReason = null as string | null;
       let lastEmit = 0;
+      let activeSessionId = sessionId;
+      let activeTool: string | null = null;
       const call = new AgentCall({
         userId: agent.userId,
         provider: member.provider,
@@ -346,13 +359,32 @@ export class ChatroomDispatcher {
         cwd: agent.workspacePath,
         sessionId,
         prompt: buildMemberPrompt({ member, def, history, historyTruncated: truncated, isNewSession: isNew, notes }),
-        timeoutMs: this.timeoutMs,
+        timeoutMs: effectiveTimeoutMs,
+        persist: true,
+        onSessionId: (sid) => {
+          activeSessionId = sid;
+          this.emitDelta(agent, turn.turnId, message.id, member.id, content, turn.threadId, {
+            sessionId: sid,
+            toolName: activeTool,
+          });
+        },
+        onToolActivity: (toolName) => {
+          if (activeTool === toolName) return;
+          activeTool = toolName;
+          this.emitDelta(agent, turn.turnId, message.id, member.id, content, turn.threadId, {
+            sessionId: activeSessionId ?? undefined,
+            toolName,
+          });
+        },
         onOutput: (text) => {
           content = text;
           const t = Date.now();
           if (t - lastEmit > 150) {
             lastEmit = t;
-            this.emitDelta(agent, turn.turnId, message.id, member.id, content, turn.threadId);
+            this.emitDelta(agent, turn.turnId, message.id, member.id, content, turn.threadId, {
+              sessionId: activeSessionId ?? undefined,
+              toolName: activeTool,
+            });
           }
         },
       }, this.resolveRuntime);
@@ -377,10 +409,20 @@ export class ChatroomDispatcher {
     }
     const isError = finishReason === 'error' || finishReason === 'timeout';
     const finalContent = isError && !content ? (result.error ?? '回覆失敗') : content;
+    const finalSessionId = result.sessionId ?? session?.sessionId;
     multiAgentsDb.updateMessage(message.id, {
       content: finalContent,
       status: isError ? 'error' : 'done',
       finishReason,
+      ...(finalSessionId ? {
+        author: {
+          name: member.name,
+          provider: member.provider,
+          model: member.model,
+          color: member.color,
+          sessionId: finalSessionId,
+        },
+      } : {}),
     });
 
     // 更新 session：只有拿到 sessionId 才保存；完整成功才推進游標；若成員在回合中已被移除或對話正在刪除則不再寫回
@@ -411,8 +453,27 @@ export class ChatroomDispatcher {
     this.publish(agent.userId, { type: 'multi-agent-message', multiAgentId: agent.id, threadId: message.threadId ?? 'default', kind: 'upsert', message });
   }
 
-  private emitDelta(agent: Agent, turnId: string, messageId: string, memberId: string, content: string, threadId = 'default'): void {
-    this.publish(agent.userId, { type: 'multi-agent-message', multiAgentId: agent.id, threadId, kind: 'delta', turnId, messageId, memberId, content });
+  private emitDelta(
+    agent: Agent,
+    turnId: string,
+    messageId: string,
+    memberId: string,
+    content: string,
+    threadId = 'default',
+    meta?: { sessionId?: string; toolName?: string | null },
+  ): void {
+    this.publish(agent.userId, {
+      type: 'multi-agent-message',
+      multiAgentId: agent.id,
+      threadId,
+      kind: 'delta',
+      turnId,
+      messageId,
+      memberId,
+      content,
+      ...(meta?.sessionId ? { sessionId: meta.sessionId } : {}),
+      ...(meta?.toolName !== undefined ? { toolName: meta.toolName } : {}),
+    });
   }
 
   private emitTurn(agent: Agent, turnId: string, status: string, threadId = 'default'): void {
