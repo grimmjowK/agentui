@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  addressedMemberIds,
   defaultChatRules,
   extractDefinitionBlock,
   layerWorkflow,
   resolveMentions,
+  splitMentions,
   validateDefinition,
   validateModels,
   type WorkflowDef,
@@ -75,6 +77,34 @@ test('resolveMentions', () => {
   assert.deepEqual(resolveMentions('沒有提及', members, 'all'), ['pm', 'rv']);
   assert.deepEqual(resolveMentions('沒有提及', members, 'none'), []);
   assert.deepEqual(resolveMentions('@審稿人，@產品經理 看看', members, 'none'), ['pm', 'rv']);
+});
+
+test('addressedMemberIds: 只認行首的 @，句中提及不派工', () => {
+  const members = [{ id: 'pm', name: '需求主管' }, { id: 'rv', name: '審稿人' }];
+  assert.deepEqual(addressedMemberIds('你回 1～3 之後，我分派給 @審稿人', members), []);
+  assert.deepEqual(addressedMemberIds('結論：通過。\n@審稿人 請接手', members), ['rv']);
+  assert.deepEqual(addressedMemberIds('## 分派\n@審稿人 請接手', members), ['rv']);
+  assert.deepEqual(addressedMemberIds('- @審稿人 請接手', members), ['rv']);
+  assert.deepEqual(addressedMemberIds('**@審稿人** 請接手', members), ['rv']);
+  assert.deepEqual(addressedMemberIds('@審稿人、@需求主管 請接手', members), ['pm', 'rv'], '並列提及依成員順序');
+  assert.deepEqual(addressedMemberIds('@審稿人 請看 @需求主管 的報告', members), ['rv'], '同一行後面的提及不派工');
+  assert.deepEqual(addressedMemberIds('## 分派 @審稿人', members), [], '標題裡的提及不是行首');
+  assert.deepEqual(addressedMemberIds('@使用者 請確認', members), [], '@使用者 不觸發任何成員');
+  assert.deepEqual(addressedMemberIds('@所有人 請發言', members), 'all');
+  assert.deepEqual(addressedMemberIds('沒有提及', members), []);
+});
+
+test('splitMentions: 只標亮已知名稱，email 不標亮', () => {
+  const names = ['需求主管', '所有人', '使用者'];
+  assert.deepEqual(splitMentions('請 @需求主管 確認', names), [
+    { text: '請 ', mention: false }, { text: '@需求主管', mention: true }, { text: ' 確認', mention: false },
+  ]);
+  assert.deepEqual(splitMentions('來信 a@使用者.com', names), [{ text: '來信 a@使用者.com', mention: false }]);
+  assert.deepEqual(splitMentions('純文字', names), [{ text: '純文字', mention: false }]);
+  assert.deepEqual(splitMentions('@需求主管', []), [{ text: '@需求主管', mention: false }]);
+  assert.deepEqual(splitMentions('**@需求主管** 請確認', names), [
+    { text: '**', mention: false }, { text: '@需求主管', mention: true }, { text: '** 請確認', mention: false },
+  ]);
 });
 
 test('validateDefinition: 人工確認節點', () => {

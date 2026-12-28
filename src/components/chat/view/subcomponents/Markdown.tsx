@@ -6,13 +6,17 @@ import rehypeKatex from 'rehype-katex';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useTranslation } from 'react-i18next';
+
 import { normalizeInlineCodeFences } from '../../utils/chatFormatting';
 import { copyTextToClipboard } from '../../../../utils/clipboard';
+import { splitMentions } from '../../../../../shared/multiAgent';
 
 type MarkdownProps = {
   children: React.ReactNode;
   className?: string;
   onFileOpen?: (filePath: string) => void;
+  /** 提供時，文字中的 @名稱 會高亮；程式碼區塊內不處理 */
+  mentionNames?: string[];
 };
 
 type CodeBlockProps = {
@@ -38,6 +42,8 @@ function parseFileUrlPath(href?: string): { filePath: string; displayPath: strin
     return null;
   }
 }
+
+const MENTION_CLASS = ['rounded', 'bg-primary/10', 'px-0.5', 'font-medium', 'text-primary'];
 
 function markdownUrlTransform(url: string): string {
   if (url.startsWith('file://')) {
@@ -213,10 +219,28 @@ function createMarkdownComponents(onFileOpen?: (filePath: string) => void) {
   };
 }
 
-export function Markdown({ children, className, onFileOpen }: MarkdownProps) {
+function rehypeMentions(names: string[]) {
+  return () => (tree: any) => {
+    const walk = (node: any) => {
+      if (!Array.isArray(node.children)) return;
+      if (node.type === 'element' && (node.tagName === 'code' || node.tagName === 'pre')) return;
+      node.children = node.children.flatMap((child: any) => {
+        if (child.type !== 'text') { walk(child); return [child]; }
+        const parts = splitMentions(child.value, names);
+        if (!parts.some((part) => part.mention)) return [child];
+        return parts.map((part) => (part.mention
+          ? { type: 'element', tagName: 'span', properties: { className: MENTION_CLASS }, children: [{ type: 'text', value: part.text }] }
+          : { type: 'text', value: part.text }));
+      });
+    };
+    walk(tree);
+  };
+}
+
+export function Markdown({ children, className, onFileOpen, mentionNames }: MarkdownProps) {
   const content = normalizeInlineCodeFences(String(children ?? ''));
   const remarkPlugins = useMemo(() => [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as any, []);
-  const rehypePlugins = useMemo(() => [rehypeKatex], []);
+  const rehypePlugins = useMemo(() => [...(mentionNames ? [rehypeMentions(mentionNames)] : []), rehypeKatex], [mentionNames]);
   const components = useMemo(() => createMarkdownComponents(onFileOpen), [onFileOpen]);
 
   return (

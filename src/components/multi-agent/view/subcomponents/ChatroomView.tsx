@@ -11,8 +11,11 @@ import {
   MAX_AI_REPLIES_RANGE,
   MEMBER_DEFAULT_PERMISSION_MODE,
   MEMBER_TIMEOUT_SEC_RANGE,
+  splitMentions,
+  USER_NAME,
 } from '../../../../../shared/multiAgent';
 import { Markdown } from '../../../chat/view/subcomponents/Markdown';
+import { useUiPreferences } from '../../../../hooks/useUiPreferences';
 import SessionProviderLogo from '../../../llm-logo-provider/SessionProviderLogo';
 import { cn } from '../../../../lib/utils';
 import { api } from '../../../../utils/api';
@@ -45,6 +48,9 @@ export default function ChatroomView({ agent, isMobile, onAgentChange }: Chatroo
     upsertMultiAgentLocal(saved);
     onAgentChange(saved);
   }, [agent.id, onAgentChange]);
+
+  // @提及高亮：成員、所有人、使用者（群聊紀錄與提示詞一律稱使用者「使用者」）
+  const mentionNames = useMemo(() => [...def.members.map((m) => m.name), EVERYONE_NAME, USER_NAME], [def.members]);
 
   const visibleThreads = useMemo(() => chat.threads.filter((th) => !th.isArchived), [chat.threads]);
   const currentThread = chat.threads.find((th) => th.id === chat.selectedThreadId) ?? visibleThreads[0] ?? null;
@@ -140,6 +146,7 @@ export default function ChatroomView({ agent, isMobile, onAgentChange }: Chatroo
           activeTools={chat.activeTools}
           members={def.members}
           models={models}
+          mentionNames={mentionNames}
           loading={chat.loading}
           hasMore={chat.hasMore}
           onLoadEarlier={chat.loadEarlier}
@@ -334,10 +341,11 @@ function ThreadHistory({
 
 // ----------------- 訊息列表 -----------------
 
-function MessageList({ messages, activeTools, members, models, loading, hasMore, onLoadEarlier, onCancelQueued }: {
+function MessageList({ messages, activeTools, members, models, mentionNames, loading, hasMore, onLoadEarlier, onCancelQueued }: {
   messages: ChatMessage[];
   activeTools: Record<string, string>;
   members: ChatMember[];
+  mentionNames: string[];
   models: ModelsByProvider;
   loading: boolean;
   hasMore: boolean;
@@ -389,6 +397,7 @@ function MessageList({ messages, activeTools, members, models, loading, hasMore,
             message={message}
             activeTool={activeTools[message.id] ?? null}
             models={models}
+            mentionNames={mentionNames}
             onCancelQueued={onCancelQueued}
           />
         ))}
@@ -405,10 +414,11 @@ const FINISH_LABEL: Record<string, string> = {
   interrupted: 'workflow.interrupted',
 };
 
-function MessageBubble({ message, activeTool, models, onCancelQueued }: {
+function MessageBubble({ message, activeTool, models, mentionNames, onCancelQueued }: {
   message: ChatMessage;
   activeTool: string | null;
   models: ModelsByProvider;
+  mentionNames: string[];
   onCancelQueued: (id: string) => Promise<void>;
 }) {
   const { t } = useTranslation('multiAgent');
@@ -426,7 +436,9 @@ function MessageBubble({ message, activeTool, models, onCancelQueued }: {
           'max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-primary px-3.5 py-2 text-sm text-primary-foreground',
           queued && 'opacity-60',
         )}>
-          {message.content}
+          {splitMentions(message.content, mentionNames).map((part, i) => (part.mention
+            ? <span key={i} className="rounded bg-primary-foreground/20 px-0.5 font-semibold">{part.text}</span>
+            : part.text))}
         </div>
         {queued && (
           <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
@@ -475,7 +487,7 @@ function MessageBubble({ message, activeTool, models, onCancelQueued }: {
           message.status === 'error' && 'border-destructive/30 bg-destructive/5',
         )}>
           {message.content ? (
-            <Markdown className="prose prose-sm max-w-none dark:prose-invert">{message.content}</Markdown>
+            <Markdown className="prose prose-sm max-w-none dark:prose-invert" mentionNames={mentionNames}>{message.content}</Markdown>
           ) : streaming && !activeTool ? (
             <span className="inline-flex gap-1 py-1">
               {[0, 1, 2].map((i) => <span key={i} className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60" style={{ animationDelay: `${i * 120}ms` }} />)}
@@ -509,6 +521,7 @@ function Composer({ members, busy, onSend, onStop, trailing }: {
   trailing?: React.ReactNode;
 }) {
   const { t } = useTranslation('multiAgent');
+  const { preferences } = useUiPreferences();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
@@ -606,7 +619,9 @@ function Composer({ members, busy, onSend, onStop, trailing }: {
                 if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); pick(candidates[highlight].name); return; }
                 if (event.key === 'Escape') { setMention(null); return; }
               }
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              // 與主對話一致：Ctrl/⌘+Enter 一律送出；單獨 Enter 依 sendByCtrlEnter 設定
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing
+                && (event.ctrlKey || event.metaKey || !preferences.sendByCtrlEnter)) {
                 event.preventDefault();
                 void submit();
               }

@@ -123,6 +123,8 @@ export const MAX_AI_REPLIES_RANGE = [1, 100] as const;
 export const MEMBER_TIMEOUT_SEC_RANGE = [10, 86_400] as const;
 export const EVERYONE_NAME = '所有人';
 export const EVERYONE_ALIASES = ['所有人', 'all', 'everyone'];
+/** 使用者在群聊中的稱呼；成員需要使用者回覆時以 @使用者 開頭 */
+export const USER_NAME = '使用者';
 
 /** 成員預設權限模式：未顯式設定時走 provider 預設審批模式，避免靜默提權；需要全自動執行時可於成員卡片手動切換為 bypassPermissions */
 export const MEMBER_DEFAULT_PERMISSION_MODE: Record<LLMProvider, PermissionMode> = {
@@ -136,7 +138,8 @@ export function defaultChatRules(memberCount: number): ChatRules {
   return {
     text: '',
     allowAiMentions: false,
-    maxAiRepliesPerTurn: Math.max(1, Math.min(MAX_AI_REPLIES_RANGE[1], memberCount)),
+    // 成員數 × 2：夠跑完「派工→回報→驗收」的鏈路，又能在成員互相 @ 空轉時收斂
+    maxAiRepliesPerTurn: Math.max(1, Math.min(MAX_AI_REPLIES_RANGE[1], memberCount * 2)),
     unmentionedBehavior: 'all',
   };
 }
@@ -319,9 +322,43 @@ export function resolveMentions(
 
 /** 文字中被 @ 的成員 id（依成員順序），含 @所有人 時回傳 'all'。 */
 export function mentionedMemberIds(content: string, members: Pick<ChatMember, 'id' | 'name'>[]): string[] | 'all' {
-  const tokens = new Set(
-    [...content.matchAll(/@([^\s@，。,.!?！？:：;；]+)/gu)].map((m) => m[1].toLowerCase()),
+  const tokens = [...content.matchAll(/@([^\s@，。,.!?！？:：;；]+)/gu)].map((m) => m[1].toLowerCase());
+  return membersOf(tokens, members);
+}
+
+/**
+ * 成員回覆的收件者：只認「一行開頭」的 @（前面允許 # 標題、清單符號、粗體等標記，可並列 @A、@B）。
+ * 句中提及（「你回 1～3 之後，我分派給 @X」）不是派工，避免成員在還沒得到使用者回覆前就自行開工。
+ */
+export function addressedMemberIds(content: string, members: Pick<ChatMember, 'id' | 'name'>[]): string[] | 'all' {
+  // 行首的連續提及；名稱結尾的 * 與 ` 屬於 Markdown 標記，不算進名稱
+  const runs = content.matchAll(/^[\s*_#`+-]*(?:\d+[.)])?\s*((?:@[^\s@，。,.!?！？:：;；*`]+\s*[、,，]?\s*)+)/gmu);
+  const tokens = [...runs].flatMap((run) => [...run[1].matchAll(/@([^\s@、,，。.!?！？:：;；*`]+)/gu)].map((m) => m[1].toLowerCase()));
+  return membersOf(tokens, members);
+}
+
+function membersOf(tokens: string[], members: Pick<ChatMember, 'id' | 'name'>[]): string[] | 'all' {
+  if (EVERYONE_ALIASES.some((alias) => tokens.includes(alias))) return 'all';
+  return members.filter((m) => tokens.includes(m.name.trim().toLowerCase())).map((m) => m.id);
+}
+
+/** 把文字切成一般片段與 @提及片段（供前端高亮）；只認已知名稱，且 @ 前不可是字元，避免標亮 email。 */
+export function splitMentions(text: string, names: string[]): { text: string; mention: boolean }[] {
+  const keys = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  if (!keys.length) return [{ text, mention: false }];
+  const pattern = new RegExp(
+    '(^|[^\\w@.+-])@(' + keys.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![^\\s@，。,.!?！？:：;；*`])',
+    'giu',
   );
-  if (EVERYONE_ALIASES.some((alias) => tokens.has(alias))) return 'all';
-  return members.filter((m) => tokens.has(m.name.trim().toLowerCase())).map((m) => m.id);
+  const parts: { text: string; mention: boolean }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = (match.index ?? 0) + match[1].length;
+    const end = (match.index ?? 0) + match[0].length;
+    if (start > last) parts.push({ text: text.slice(last, start), mention: false });
+    parts.push({ text: text.slice(start, end), mention: true });
+    last = end;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last), mention: false });
+  return parts;
 }
