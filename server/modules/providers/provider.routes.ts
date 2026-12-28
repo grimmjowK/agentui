@@ -472,27 +472,37 @@ function workflowOf(req: Request, sessionId: string) {
   };
 }
 
+/** 聊天室成員會話：回傳所屬聊天室的 provider、成員名稱與工作目錄（只給擁有者） */
+function memberSessionOf(req: Request, sessionId: string) {
+  const entry = multiAgentsDb.getMemberSessionMeta(sessionId);
+  const uid = reqUserId(req);
+  if (!entry || !uid || uid !== String(entry.userId)) return null;
+  return entry;
+}
+
 /**
- * 按 id 取得會話的 provider 與專案（node-live-session D6）：工作流節點會話不在側邊欄，
- * 聊天頁從 URL 打開時要靠它組出專案上下文；剛啟動尚未由檔案同步器寫入 sessions 表時，從 workflow_sessions 回退。
+ * 按 id 取得會話的 provider 與專案（node-live-session D6）：工作流節點與聊天室成員會話不在側邊欄，
+ * 聊天頁從 URL 打開時要靠它組出專案上下文；剛啟動尚未由檔案同步器寫入 sessions 表時，從多 Agent 登記表回退。
  */
 router.get(
   '/sessions/:sessionId',
   asyncHandler(async (req: Request, res: Response) => {
     const sessionId = parseSessionId(req.params.sessionId);
+    assertMultiAgentSessionAccess(req, sessionId);
     const row = sessionsDb.getSessionById(sessionId);
     const wf = workflowOf(req, sessionId);
-    if (!row && !wf) throw new AppError('Session not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
-    const projectPath = row?.project_path ?? wf?.workspacePath ?? null;
+    const member = !wf ? memberSessionOf(req, sessionId) : null;
+    if (!row && !wf && !member) throw new AppError('Session not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    const projectPath = row?.project_path ?? wf?.workspacePath ?? member?.workspacePath ?? null;
     const project = projectPath
       ? projectsDb.getProjectPath(projectPath) ?? projectsDb.createProjectPath(projectPath).project
       : null;
     res.json(createApiSuccessResponse({
       sessionId,
-      provider: row?.provider ?? wf?.provider ?? 'claude',
+      provider: row?.provider ?? wf?.provider ?? member?.provider ?? 'claude',
       projectPath,
       projectId: project?.project_id ?? null,
-      summary: row?.custom_name ?? wf?.nodeTitle ?? '',
+      summary: row?.custom_name ?? wf?.nodeTitle ?? member?.memberName ?? '',
       workflow: wf ? { multiAgentId: wf.multiAgentId, runId: wf.runId, nodeId: wf.nodeId, nodeTitle: wf.nodeTitle } : null,
     }));
   }),

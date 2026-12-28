@@ -127,16 +127,20 @@ function sanitizeResumeOverrides(
   return { permissionMode, model };
 }
 
-/** 從節點會話訊息紀錄同步最後一則非空 assistant 文字到 state.output */
+/** 從節點會話訊息紀錄同步最後一輪（最後一則 user 訊息之後）的所有非空 assistant 文字到 state.output，與 AgentCall.text 保持一致 */
 function syncLatestAssistantOutput(state: NodeRunStatus): void {
   if (!state.sessionId) return;
   const rows = sessionMessagesDb.list(state.sessionId, { afterSeq: null, limit: null }).messages;
+  const parts: string[] = [];
   for (let i = rows.length - 1; i >= 0; i--) {
     const msg = rows[i];
+    if (msg.role === 'user') break;
     if (msg.kind === 'text' && msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
-      state.output = msg.content;
-      return;
+      parts.unshift(msg.content);
     }
+  }
+  if (parts.length > 0) {
+    state.output = parts.join('\n\n');
   }
 }
 

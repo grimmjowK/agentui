@@ -23,7 +23,7 @@ test('新增後送出映射過的 permission_request，發起者允許後回覆 
   assert.equal(request.toolName, 'Bash');
   assert.deepEqual(request.input, { command: 'ls -la' });
   assert.deepEqual(request.context.decisions, ['allow', 'deny']);
-  assert.ok(request.context.expiresAt > Date.now());
+  assert.equal(request.context.expiresAt, undefined, '預設不限時，不設定 expiresAt');
   assert.equal(approvals.list(7)[0].requestId, request.requestId);
   assert.equal(approvals.decide(request.requestId, 7, 'allow'), true);
   assert.deepEqual(await pending, { outcome: { outcome: 'selected', optionId: 'allow' } });

@@ -42,6 +42,8 @@ export type ChatRules = {
   allowAiMentions: boolean;
   maxAiRepliesPerTurn: number;
   unmentionedBehavior: 'all' | 'none';
+  /** 單次成員發言超時（秒）；未設定或 null 表示不限 */
+  memberTimeoutSec?: number | null;
 };
 export type ChatroomDef = { members: ChatMember[]; rules: ChatRules };
 
@@ -107,7 +109,7 @@ export type ChatMessage = {
   seq: number;
   authorKind: 'user' | 'member' | 'system';
   memberId: string | null;
-  author: { name: string; provider?: LLMProvider; model?: string; color?: string } | null;
+  author: { name: string; provider?: LLMProvider; model?: string; color?: string; sessionId?: string } | null;
   content: string;
   status: ChatMessageStatus;
   finishReason: string | null;
@@ -117,14 +119,15 @@ export type ChatMessage = {
 export const MAX_WORKFLOW_NODES = 12;
 export const MAX_CHAT_MEMBERS = 8;
 export const MAX_REPLY_CHARS_RANGE = [1, 8000] as const;
-export const MAX_AI_REPLIES_RANGE = [1, 32] as const;
+export const MAX_AI_REPLIES_RANGE = [1, 100] as const;
+export const MEMBER_TIMEOUT_SEC_RANGE = [10, 86_400] as const;
 export const EVERYONE_NAME = '所有人';
 export const EVERYONE_ALIASES = ['所有人', 'all', 'everyone'];
 
-/** 成員預設採各 provider 最保守的現有模式（design D6） */
+/** 成員預設權限模式：未顯式設定時走 provider 預設審批模式，避免靜默提權；需要全自動執行時可於成員卡片手動切換為 bypassPermissions */
 export const MEMBER_DEFAULT_PERMISSION_MODE: Record<LLMProvider, PermissionMode> = {
-  claude: 'plan',
-  cursor: 'plan',
+  claude: 'default',
+  cursor: 'default',
   codex: 'default',
   antigravity: 'default',
 };
@@ -260,6 +263,9 @@ export function validateDefinition(kind: MultiAgentKind, def: unknown): string[]
   }
   if (!isIntIn(rules.maxAiRepliesPerTurn, MAX_AI_REPLIES_RANGE)) {
     errors.push(`每輪 AI 回覆上限須為 ${MAX_AI_REPLIES_RANGE[0]}–${MAX_AI_REPLIES_RANGE[1]} 的整數`);
+  }
+  if (rules.memberTimeoutSec !== undefined && rules.memberTimeoutSec !== null && !isIntIn(rules.memberTimeoutSec, MEMBER_TIMEOUT_SEC_RANGE)) {
+    errors.push(`單次發言超時須為 ${MEMBER_TIMEOUT_SEC_RANGE[0]}–${MEMBER_TIMEOUT_SEC_RANGE[1]} 秒的整數`);
   }
   if (typeof rules.allowAiMentions !== 'boolean') errors.push('allowAiMentions 必須是布林值');
   if (rules.unmentionedBehavior !== 'all' && rules.unmentionedBehavior !== 'none') {

@@ -46,6 +46,9 @@ test('validateDefinition: 聊天室', () => {
   assert.match(validateDefinition('chatroom', { ...ok, members: [member('a', 'x'), member('b', 'X')] }).join(), /名稱重複/);
   assert.match(validateDefinition('chatroom', { ...ok, rules: { ...ok.rules, maxReplyChars: -1 } }).join(), /最大字數/);
   assert.match(validateDefinition('chatroom', { ...ok, rules: { ...ok.rules, maxAiRepliesPerTurn: 1.5 } }).join(), /回覆上限/);
+  assert.deepEqual(validateDefinition('chatroom', { ...ok, rules: { ...ok.rules, memberTimeoutSec: null } }), []);
+  assert.deepEqual(validateDefinition('chatroom', { ...ok, rules: { ...ok.rules, memberTimeoutSec: 300 } }), []);
+  assert.match(validateDefinition('chatroom', { ...ok, rules: { ...ok.rules, memberTimeoutSec: 5 } }).join(), /超時/);
 });
 
 test('validateModels: 清單外與無清單', () => {

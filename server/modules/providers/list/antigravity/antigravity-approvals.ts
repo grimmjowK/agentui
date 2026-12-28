@@ -23,10 +23,10 @@ type Pending = {
   message: AnyRecord;
   resolve: (outcome: AcpPermissionOutcome) => void;
   notify: (message: AnyRecord) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
-const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_TIMEOUT_MS = 0;
 
 /** ACP option kind → 前端決定名稱。allow_always 這類「永久放寬」選項刻意不提供。 */
 function decisionOf(option: AcpPermissionOption): string | null {
@@ -66,7 +66,8 @@ export class AntigravityApprovals {
     if (!optionByDecision.size) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
 
     const requestId = randomUUID();
-    const expiresAt = Date.now() + this.timeoutMs();
+    const timeoutMs = this.timeoutMs();
+    const expiresAt = timeoutMs > 0 ? Date.now() + timeoutMs : undefined;
     const args = (options.toolCall.args ?? options.toolCall.rawInput ?? {}) as AnyRecord;
     const { toolName, toolInput } = mapAgyTool(String(options.toolCall.name ?? ''), args);
     const message: AnyRecord = {
@@ -77,12 +78,15 @@ export class AntigravityApprovals {
       toolName,
       input: toolInput,
       receivedAt: new Date().toISOString(),
-      context: { provider: 'antigravity', decisions: [...optionByDecision.keys()], expiresAt },
+      context: { provider: 'antigravity', decisions: [...optionByDecision.keys()], ...(expiresAt !== undefined ? { expiresAt } : {}) },
     };
 
     return new Promise((resolve) => {
-      const timer = setTimeout(() => this.finish(requestId, 'deny', 'expired'), expiresAt - Date.now());
-      timer.unref?.();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (expiresAt !== undefined) {
+        timer = setTimeout(() => this.finish(requestId, 'deny', 'expired'), Math.max(0, expiresAt - Date.now()));
+        timer.unref?.();
+      }
       this.pending.set(requestId, {
         requestId,
         userId: options.userId as string | number,
@@ -137,7 +141,7 @@ export class AntigravityApprovals {
     const entry = this.pending.get(requestId);
     if (!entry) return;
     this.pending.delete(requestId);
-    clearTimeout(entry.timer);
+    if (entry.timer) clearTimeout(entry.timer);
     const optionId = decision ? entry.optionByDecision.get(decision) : undefined;
     entry.resolve(optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } });
     // 與 Codex 相同：決定後也送 permission_cancelled，讓所有分頁與全域池移除卡片

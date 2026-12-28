@@ -229,7 +229,7 @@ test('聊天頁中斷 → waiting_input → 新指示續接 → 成功，輸出�
   });
 });
 
-test('節點輸出只保留最後一段最終回覆，過濾工具調用前的過場白', async () => {
+test('節點輸出保留本輪所有非空段落，避免工具調用後覆蓋前文', async () => {
   await withDb(async () => {
     const { runner, agent } = setup({ nodes: [node('a')] }, async ({ writer, sessionId }) => {
       writer.send({ kind: 'text', role: 'assistant', content: '正在查詢工單欄位...', sessionId });
@@ -239,7 +239,7 @@ test('節點輸出只保留最後一段最終回覆，過濾工具調用前的�
     const started = runner.start(agent)!;
     await started.done;
     const run = multiAgentsDb.getRun(agent.id, started.run.id)!;
-    assert.equal(run.nodeStates.a.output, '最終結論報告');
+    assert.equal(run.nodeStates.a.output, '正在查詢工單欄位...\n\n最終結論報告');
   });
 });
 
