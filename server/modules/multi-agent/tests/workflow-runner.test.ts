@@ -498,7 +498,7 @@ test('上游確認節點因先前重跑並停止而處於 failed 時，直接在
   });
 });
 
-test('多分支 DAG 中下游節點追問時：不竄改真正失敗的祖先狀態、不誤觸發無關兄弟分支；空訊息回傳 empty；不支援跨模型續接的 provider 忽略模型覆寫或清洗非法權限', async () => {
+test('多分支 DAG 中下游節點追問時：不竄改真正失敗的祖先狀態、不誤觸發無關兄弟分支；空訊息回傳 empty；不支援跨模型續接的 provider 忽略模型覆寫；對話頁權限模式不得降級節點', async () => {
   await withDb(async () => {
     // 結構：a -> c, b -> c, b -> d
     const codexNode = (id: string, dependsOn: string[] = []) => ({
@@ -507,6 +507,7 @@ test('多分支 DAG 中下游節點追問時：不竄改真正失敗的祖先狀
       instruction: `do ${id}`,
       provider: 'codex' as const,
       model: 'gpt-5',
+      permissionMode: 'bypassPermissions' as const,
       dependsOn,
     });
     let failB = false;
@@ -535,10 +536,10 @@ test('多分支 DAG 中下游節點追問時：不竄改真正失敗的祖先狀
     // 1. 對節點會話送出空白且無圖片：應回傳 'empty'（不可回傳 'not_workflow' 導致穿透一般聊天）
     assert.equal(await workflowSessions.continueSession(cSessionId, 1, '   ', 'c-empty'), 'empty');
 
-    // 2. 在 c 對話頁追問，並故意帶上非法權限 'auto'（codex 不支援）與跨模型 'o3-pro'（codex resumeAcrossModels=false）
+    // 2. 在 c 對話頁追問，並故意帶上會降權的 'default' 與跨模型 'o3-pro'（codex resumeAcrossModels=false）
     const callsBefore = mock.calls.length;
     const cont = await workflowSessions.continueSession(cSessionId, 1, 'fix c directly', 'c-fix', {
-      permissionMode: 'auto',
+      permissionMode: 'default',
       model: 'o3-pro',
     });
     assert.equal(cont, 'continued');
@@ -549,6 +550,6 @@ test('多分支 DAG 中下游節點追問時：不竄改真正失敗的祖先狀
     assert.equal(afterRun.nodeStates.b.state, 'failed', '失敗的祖先 b 狀態不得被偽造為 succeeded');
     assert.equal(afterRun.nodeStates.d.state, 'skipped', '依賴失敗節點 b 的無關分支 d 不得被誤啟動');
     assert.equal(mock.calls.at(-1)?.options.model, 'gpt-5', '不支援跨模型續接時維持節點原模型避免報錯');
-    assert.equal(mock.calls.at(-1)?.options.permissionMode, 'default', '非法權限模式應回退至節點合法預設模式');
+    assert.equal(mock.calls.at(-1)?.options.permissionMode, 'bypassPermissions', '對話頁的權限模式不得覆寫節點設定，避免節點被靜默降權成需要審批');
   });
 });

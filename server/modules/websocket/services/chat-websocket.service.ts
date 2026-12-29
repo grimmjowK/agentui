@@ -187,7 +187,6 @@ export function handleChatConnection(
         // 工作流節點會話不走一般啟動：等待指示時交給執行器續接，執行中則請改用插話（design D4/D5）
         const resumeMeta = {
           images: data.options?.images,
-          permissionMode: typeof data.options?.permissionMode === 'string' ? data.options.permissionMode : undefined,
           model: typeof data.options?.model === 'string' ? data.options.model : undefined,
         };
         const live = liveWorkflowSession(requestedSessionId, writer.userId);
