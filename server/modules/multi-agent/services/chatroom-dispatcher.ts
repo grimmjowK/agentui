@@ -6,9 +6,10 @@ import { multiAgentsDb, type MemberSession } from '@/modules/database/index.js';
 import { sendToUser } from '@/modules/websocket/index.js';
 
 import {
+  addressedMemberIds,
   MEMBER_DEFAULT_PERMISSION_MODE,
-  mentionedMemberIds,
   resolveMentions,
+  USER_NAME,
   type ChatMember,
   type ChatMessage,
   type ChatroomDef,
@@ -104,7 +105,7 @@ export function buildMemberPrompt(input: {
   const others = def.members.filter((m) => m.id !== member.id).map((m) => m.name);
   const rules = [
     def.rules.allowAiMentions && others.length
-      ? `如需其他成員接話，可以用 @名稱 提及（${others.join('、')}）；沒有必要時不要提及。`
+      ? `如需其他成員接話，在一行最開頭寫 @名稱（${others.join('、')}）；沒有必要時不要提及。`
       : '不要 @ 其他成員，也不要替其他成員發言。',
     '只代表你自己的角色發言，避免重複他人已說過的內容與客套話。',
   ];
@@ -122,7 +123,11 @@ export function buildMemberPrompt(input: {
   if (history.length) {
     parts.push(`## ${isNewSession ? '最近的群聊紀錄' : '上次發言後的新訊息'}${historyTruncated ? '（較早內容已省略）' : ''}\n${formatTranscript(history)}`);
   }
-  parts.push(`請以「${member.name}」的身份回覆。`);
+  parts.push(
+    `請以「${member.name}」的身份回覆。`,
+    // 每輪都附：續接的 session 不重送人設與群規，但派工語法必須每輪可見
+    `## 發言格式\n- 要讓某人接話，就把 @名稱 放在一行的最開頭，後面寫給他的話；寫在句子中間的 @ 不會觸發任何人。\n- 回覆使用者時第一行以 @${USER_NAME} 開頭；需要使用者拍板時不要同時派工，等使用者回覆後再派。`,
+  );
   return parts.filter(Boolean).join('\n\n');
 }
 
@@ -299,7 +304,7 @@ export class ChatroomDispatcher {
       replies += 1;
       const reply = await this.memberSpeak(agent, def, member, turn);
       if (turn.stopping || !reply || !def.rules.allowAiMentions || reply.finishReason) continue;
-      const mentioned = mentionedMemberIds(reply.content, def.members);
+      const mentioned = addressedMemberIds(reply.content, def.members);
       const targets = mentioned === 'all' ? def.members.map((m) => m.id) : mentioned;
       for (const id of targets) if (id !== member.id) queue.push(id);
     }

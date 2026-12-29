@@ -100,6 +100,26 @@ test('AI 互相 @ 受上限限制並插入系統訊息；關閉時不觸發', as
   });
 });
 
+test('成員句中提及其他成員不派工，行首 @ 才派工', async () => {
+  await withDb(async () => {
+    // 主管：還在等使用者拍板，句中提到審稿人 → 審稿人不該開工
+    const waiting = setup(twoMembers({ allowAiMentions: true }), async (ctx) => say(
+      ctx.prompt.includes('以「產品經理」') ? '你回 1～3 之後，我分派給 @審稿人。' : '審稿人已接手',
+    )(ctx));
+    waiting.dispatcher.send(waiting.agent(), '@產品經理 評估');
+    await waiting.dispatcher.idle(waiting.id);
+    assert.deepEqual(replies(waiting.id).map((m) => m.content), ['你回 1～3 之後，我分派給 @審稿人。']);
+
+    // 換成行首 @ → 審稿人接手
+    const dispatching = setup(twoMembers({ allowAiMentions: true }), async (ctx) => say(
+      ctx.prompt.includes('以「產品經理」') ? '結論：通過。\n@審稿人 請接手' : '審稿人已接手',
+    )(ctx));
+    dispatching.dispatcher.send(dispatching.agent(), '@產品經理 評估');
+    await dispatching.dispatcher.idle(dispatching.id);
+    assert.deepEqual(replies(dispatching.id).map((m) => m.content), ['結論：通過。\n@審稿人 請接手', '審稿人已接手']);
+  });
+});
+
 test('停止本輪：目前回覆中止、待發言成員不再回覆；舊 turnId 停止無副作用', async () => {
   await withDb(async () => {
     const { dispatcher, agent, id, mock } = setup(twoMembers(), say('慢慢說', 2000));
