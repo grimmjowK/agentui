@@ -92,10 +92,10 @@ export class AgentCall {
     prompt = this.options.prompt,
     clientId: string = randomUUID(),
     images?: unknown,
-    overrides?: { permissionMode?: PermissionMode; model?: string },
+    overrides?: { model?: string },
   ): Promise<AgentCallResult> {
     const { provider } = this.options;
-    const permissionMode = overrides?.permissionMode ?? this.options.permissionMode;
+    const permissionMode = this.options.permissionMode;
     const model = overrides?.model ?? this.options.model;
     // 新一輪清空上一輪的輸出緩衝，避免跨輪次拼接
     this.completed.length = 0;

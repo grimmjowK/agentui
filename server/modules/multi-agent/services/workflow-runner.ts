@@ -7,7 +7,7 @@ import { sendToUser } from '@/modules/websocket/index.js';
 import { workflowSessions, type LiveWorkflowSession, type WorkflowContinueResult, type WorkflowResumeMeta } from '@/shared/workflow-session-registry.js';
 
 import { isApprovalNode, type MultiAgent, type NodeRunStatus, type WorkflowDef, type WorkflowNode, type WorkflowRun } from '../../../../shared/multiAgent.js';
-import { getDefaultPermissionMode, PROVIDER_INFO, type LLMProvider, type PermissionMode } from '../../../../shared/providers.js';
+import { getDefaultPermissionMode, PROVIDER_INFO, type LLMProvider } from '../../../../shared/providers.js';
 
 import { AgentCall, truncateCodePoints, type RuntimeResolver } from './agent-call.js';
 
@@ -110,21 +110,14 @@ function resetNodesForRerun(
   }
 }
 
-/** 校驗對話頁續接傳入的權限模式與模型：過濾不屬於該節點 provider 的權限模式，且不支援跨模型續接時忽略模型變更 */
-function sanitizeResumeOverrides(
-  provider: LLMProvider,
-  baseModel: string,
-  meta: WorkflowResumeMeta,
-): { permissionMode?: PermissionMode; model?: string } {
+/**
+ * 校驗對話頁續接傳入的模型：不支援跨模型續接時忽略模型變更。
+ * 權限模式一律以節點設定為準，不接受對話頁覆寫——否則節點會被聊天頁的預設模式靜默降級成需要審批。
+ */
+function sanitizeResumeModel(provider: LLMProvider, baseModel: string, meta: WorkflowResumeMeta): string | undefined {
   const info = PROVIDER_INFO[provider];
-  const permissionMode = meta.permissionMode && info.permissionModes.includes(meta.permissionMode as PermissionMode)
-    ? (meta.permissionMode as PermissionMode)
-    : undefined;
   const trimmedModel = typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : undefined;
-  const model = trimmedModel && (trimmedModel === baseModel || info.capabilities.resumeAcrossModels)
-    ? trimmedModel
-    : undefined;
-  return { permissionMode, model };
+  return trimmedModel && (trimmedModel === baseModel || info.capabilities.resumeAcrossModels) ? trimmedModel : undefined;
 }
 
 /** 從節點會話訊息紀錄同步最後一輪（最後一則 user 訊息之後）的所有非空 assistant 文字到 state.output，與 AgentCall.text 保持一致 */
@@ -144,7 +137,7 @@ function syncLatestAssistantOutput(state: NodeRunStatus): void {
   }
 }
 
-/** 對話頁續接帶來的附件與單輪覆寫；權限與模型的合法性由 sanitizeResumeOverrides 依 provider 校驗 */
+/** 對話頁續接帶來的附件與單輪覆寫；模型的合法性由 sanitizeResumeModel 依 provider 校驗 */
 function unpackResumeMeta(raw: unknown): WorkflowResumeMeta {
   if (Array.isArray(raw)) return { images: raw };
   if (raw && typeof raw === 'object') return raw as WorkflowResumeMeta;
@@ -153,7 +146,7 @@ function unpackResumeMeta(raw: unknown): WorkflowResumeMeta {
 
 /** waiting_input 的出口：送出新指示續接、以目前輸出完成、標記失敗 */
 type InputDecision =
-  | { kind: 'resume'; text: string; clientId: string; images?: unknown; permissionMode?: PermissionMode; model?: string }
+  | { kind: 'resume'; text: string; clientId: string; images?: unknown; model?: string }
   | { kind: 'complete' }
   | { kind: 'fail' };
 
@@ -163,8 +156,8 @@ class ActiveRun {
   readonly confirmations = new Map<string, (decision: InternalConfirmDecision, note: string) => void>();
   /** 使用者中斷後等待指示的節點（waiting_input） */
   readonly inputs = new Map<string, (decision: InputDecision) => void>();
-  /** 退回重做或對話頁追問時，指定某節點下一輪要續接的提示詞、圖片與覆寫權限／模型 */
-  readonly followUps = new Map<string, { prompt: string; clientId?: string; images?: unknown; permissionMode?: PermissionMode; model?: string }>();
+  /** 退回重做或對話頁追問時，指定某節點下一輪要續接的提示詞、圖片與覆寫模型 */
+  readonly followUps = new Map<string, { prompt: string; clientId?: string; images?: unknown; model?: string }>();
   /** 對話頁直接追問的目標節點（無需檢查上游是否為 succeeded 即可立即啟動，不竄改上游真實狀態） */
   readonly forcedReadyIds = new Set<string>();
   /** 僅對本次明確納入執行範圍的節點集合（如對話頁追問的子圖）判定最終 run.status，避免歷史失敗祖先覆蓋追問結果 */
@@ -359,14 +352,12 @@ export class WorkflowRunner {
       resume: (text, clientId, imagesOrMeta) => {
         if (!waiting) return false;
         const meta = unpackResumeMeta(imagesOrMeta);
-        const sanitized = sanitizeResumeOverrides(node.provider!, node.model!, meta);
         waiting({
           kind: 'resume',
           text,
           clientId,
           images: meta.images,
-          permissionMode: sanitized.permissionMode,
-          model: sanitized.model,
+          model: sanitizeResumeModel(node.provider!, node.model!, meta),
         });
         return true;
       },
@@ -375,10 +366,7 @@ export class WorkflowRunner {
     active.calls.set(node.id, call);
 
     try {
-      let result = await call.run(prompt, followUp?.clientId, followUp?.images, {
-        permissionMode: followUp?.permissionMode,
-        model: followUp?.model,
-      });
+      let result = await call.run(prompt, followUp?.clientId, followUp?.images, { model: followUp?.model });
       // 聊天頁中斷：不判定失敗，等使用者的下一步（design D4）
       while (!active.stopping && result.status === 'aborted' && userInterrupted) {
         userInterrupted = false;
@@ -400,10 +388,7 @@ export class WorkflowRunner {
         }
         state.state = 'running';
         this.emitNode(active, node.id);
-        result = await call.run(decision.text, decision.clientId, decision.images, {
-          permissionMode: decision.permissionMode,
-          model: decision.model,
-        });
+        result = await call.run(decision.text, decision.clientId, decision.images, { model: decision.model });
       }
       state.output = result.text;
       if (active.stopping || result.status === 'aborted') {
@@ -524,13 +509,11 @@ export class WorkflowRunner {
       if (active.stopping) return 'busy';
       const targetNode = active.run.definition.nodes.find((n) => n.id === entry.nodeId);
       if (!targetNode || isApprovalNode(targetNode)) return 'not_workflow';
-      const sanitized = sanitizeResumeOverrides(targetNode.provider!, targetNode.model!, meta);
       const followUp = {
         prompt,
         clientId,
         images: meta.images,
-        permissionMode: sanitized.permissionMode,
-        model: sanitized.model,
+        model: sanitizeResumeModel(targetNode.provider!, targetNode.model!, meta),
       };
       const downstream = collectDownstream(active.run.definition, [entry.nodeId]);
       // 不可重設仍由 runNode 持有的狀態（也包含 waiting_input）
@@ -559,13 +542,11 @@ export class WorkflowRunner {
     const targetNode = run?.definition.nodes.find((n) => n.id === entry.nodeId);
     if (!run || !agent || !targetNode || isApprovalNode(targetNode)) return 'not_workflow';
 
-    const sanitized = sanitizeResumeOverrides(targetNode.provider!, targetNode.model!, meta);
     const followUp = {
       prompt,
       clientId,
       images: meta.images,
-      permissionMode: sanitized.permissionMode,
-      model: sanitized.model,
+      model: sanitizeResumeModel(targetNode.provider!, targetNode.model!, meta),
     };
     const downstream = collectDownstream(run.definition, [entry.nodeId]);
     resetNodesForRerun(run, downstream, new Set([entry.nodeId]), false);

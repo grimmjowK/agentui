@@ -2,9 +2,9 @@
  * 執行中的工作流節點會話登記（node-live-session-and-agy-acp design D2）。
  * 放在 shared，讓 WebSocket 層與工作流執行器都能引用而不互相依賴。
  */
+/** 權限模式不在此列：節點一律以畫布上的節點設定為準，聊天頁的權限模式不得覆寫 */
 export type WorkflowResumeMeta = {
   images?: unknown;
-  permissionMode?: string;
   model?: string;
 };
 
